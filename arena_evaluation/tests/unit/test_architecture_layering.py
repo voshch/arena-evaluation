@@ -266,6 +266,7 @@ _MCP_ALLOWED: tuple[str, ...] = (
 )
 _MCP_PINNED: dict[tuple[str, str], set[str]] = {
     ("migration.py", "arena_evaluation.processing.metrics.dictionary"): {"metric_dictionary"},
+    ("runs.py", "arena_evaluation.processing.ref_export"): {"export_ref"},
 }
 
 

@@ -37,6 +37,7 @@ class Step:
 class StepErrorKind(enum.StrEnum):
     ENV_SETUP = "env_setup"
     ROBOT_SETUP = "robot_setup"
+    SCRIPTED_DRIVER = "scripted_driver"
     EPISODE_TIMEOUT = "episode_timeout"
     SIM_DEAD = "sim_dead"
     CANCELLED = "cancelled"

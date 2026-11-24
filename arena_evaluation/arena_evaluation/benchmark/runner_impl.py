@@ -73,6 +73,7 @@ from .runner_plan import (
     preload_targets,
     resolve_planner_identity,
     robot_has_depth_camera,
+    scripted_driver_failure,
     stage_request,
     step_status,
 )
@@ -1088,6 +1089,9 @@ class _RunnerExecMixin(_RunnerExecHost):
                     ep_ended_sim,
                     ep_lockstep,
                 )
+                if (scripted := scripted_driver_failure(step, rec.integrity)) is not None:
+                    _log.error(f"[{ep_idx + 1}/{step.episodes}] {step.key} env={env_id} {scripted} -- aborting step")
+                    return _result("failed", StepErrorKind.SCRIPTED_DRIVER, scripted)
         except (_SimDied, asyncio.CancelledError):
             raise
         except _EnvDied as exc:

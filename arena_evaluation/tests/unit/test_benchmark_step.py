@@ -60,6 +60,7 @@ def test_step_error_kind_members_and_values():
     assert {k.value for k in StepErrorKind} == {
         "env_setup",
         "robot_setup",
+        "scripted_driver",
         "episode_timeout",
         "sim_dead",
         "cancelled",
