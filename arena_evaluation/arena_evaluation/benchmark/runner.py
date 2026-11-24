@@ -55,6 +55,7 @@ from .runner_plan import (
     resolve_planner_identity,
     robot_has_depth_camera,
     runtime_launch_args,
+    scripted_driver_failure,
     stage_params,
     stage_request,
     step_status,
@@ -83,6 +84,7 @@ __all__ = [
     "resolve_planner_identity",
     "robot_has_depth_camera",
     "runtime_launch_args",
+    "scripted_driver_failure",
     "stage_params",
     "stage_request",
     "step_status",
@@ -353,7 +355,8 @@ def cli_main(argv: list[str] | None = None) -> int:
         headless = arena_passthrough.get("headless", "false").lower() in ("true", "1")
         simulator = arena_passthrough.setdefault("sim", default_sim())
         steps = runner_plan._all_steps(contest, suite, scale_episodes)
-        if not args.resume and (problems := runner_plan._preflight_contest(contest)):
+        problems = runner_plan._scripted_problems(contest, steps, arena_passthrough) if args.resume else runner_plan._preflight_contest(contest, steps, arena_passthrough)
+        if problems:
             for problem in problems:
                 print(f"benchmark: {problem}", file=sys.stderr)
             return 2

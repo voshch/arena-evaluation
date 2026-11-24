@@ -19,6 +19,7 @@ from arena_evaluation.benchmark.runner import (
     cell_verdict,
     closed_fraction,
     pick_block,
+    scripted_driver_failure,
     step_status,
 )
 from arena_evaluation.benchmark.state import (
@@ -984,6 +985,18 @@ def test_build_pending_failed_with_retry_included(tmp_path: pathlib.Path):
     assert steps[0].key == "pa/s1"
 
 
+def test_build_pending_scripted_driver_failure_not_retried(tmp_path: pathlib.Path):
+    suite = _make_suite("s1")
+    contest = _make_contest("pa")
+    state_steps = {
+        "pa/s1": StepResult("pa/s1", "failed", None, 0.0, 1.0, StepErrorKind("scripted_driver"), "error", episodes_run=1, episodes_failed=1),
+        "pa_unobstructed_robot/s1": StepResult("pa_unobstructed_robot/s1", "ok", None, 0.0, 1.0, None, None),
+        "unhindered_peds/s1": StepResult("unhindered_peds/s1", "ok", None, 0.0, 1.0, None, None),
+    }
+    run_dir = _fake_run_dir(state_steps)
+    assert build_pending(suite, contest, 1.0, run_dir, retry_failed=False, record_root=tmp_path) == []
+
+
 def test_build_pending_partial_always_retried(tmp_path: pathlib.Path):
     # partial = definitionally incomplete; retry regardless of --retry-failed.
     suite = _make_suite("s1")
@@ -1941,3 +1954,20 @@ def test_robot_has_depth_camera_resolves_the_camera_component(robot: str, expect
     from arena_evaluation.benchmark.runner import robot_has_depth_camera
 
     assert robot_has_depth_camera(robot) is expected
+
+
+def test_a_contestant_step_fails_on_the_scripted_driver_integrity_reason():
+    step = Step(contestant=_make_contestant("planner_a"), stage=_make_stage("s1"), episodes=3)
+    rec = _make_episode_record(integrity=["scripted_driver", "robot jackal despawned by hand"])
+    assert scripted_driver_failure(step, rec.integrity) == "a scripted driver ran in this step (scripted_driver, robot jackal despawned by hand), scripted drivers cannot be contestants"
+
+
+def test_a_contestant_step_without_the_scripted_driver_reason_keeps_running():
+    step = Step(contestant=_make_contestant("planner_a"), stage=_make_stage("s1"), episodes=3)
+    assert scripted_driver_failure(step, _make_episode_record(integrity=["entity moved by hand"]).integrity) is None
+    assert scripted_driver_failure(step, _make_episode_record().integrity) is None
+
+
+def test_a_reference_step_may_carry_the_scripted_driver_reason():
+    step = Step(contestant=_make_contestant("planner_a"), stage=_make_stage("s1"), episodes=3, is_reference=True, reference_type="unobstructed_robot")
+    assert scripted_driver_failure(step, ["scripted_driver"]) is None

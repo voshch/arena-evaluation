@@ -962,6 +962,25 @@ async def evaluation_extract(
 
 
 @domain.tool(read_only=False, destructive=True, idempotent=True)
+def evaluation_export_ref(
+    run_id: RunId,
+    episode: Annotated[int, pydantic.Field(description="episode number, the NNN of episode_NNN", ge=0)],
+    robot: Annotated[str, pydantic.Field(description="robot name such as jackal_0, or its full env-prefixed id")],
+    out_dir: Annotated[str, pydantic.Field(description="where mobile.csv and arm.csv go, <run_dir>/exports/<episode>/<robot>/ when empty")] = "",
+    joints: Annotated[list[str] | None, pydantic.Field(description="arm joints to export in this order, the recorded model's built-in arm chain when omitted")] = None,
+) -> dict[str, Any]:
+    """Write one recorded robot episode as scripted-driver reference tracks: mobile.csv (t,x,y,yaw) from robot_task_pose and arm.csv (t,<joint>,...) of the arm chain from robot_joint_states, with the matching ref YAML."""
+    from arena_evaluation.processing.ref_export import export_ref
+
+    run_dir = run_path(run_id)
+    target = pathlib.Path(out_dir) if out_dir else run_dir / "exports" / str(episode) / component(robot, "robot")
+    try:
+        return export_ref(run_dir, episode, robot, target, joints or ())
+    except ValueError as error:
+        raise ToolError(str(error), hint="evaluation_progress lists the recorded episodes, evaluation_extract builds their topic tables") from error
+
+
+@domain.tool(read_only=False, destructive=True, idempotent=True)
 async def evaluation_report(
     run_ids: RunIds = None,
     episode_dirs: EpisodeDirs = None,

@@ -144,6 +144,7 @@ ROLES: Final[dict[str, dict[str, Any]]] = {
             "evaluation_kill",
             "evaluation_process",
             "evaluation_extract",
+            "evaluation_export_ref",
             "evaluation_pipeline",
             "evaluation_record_start",
             "evaluation_record_stop",

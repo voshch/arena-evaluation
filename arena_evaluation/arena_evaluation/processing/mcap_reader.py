@@ -124,6 +124,11 @@ def _topic(*suffixes: str, schema: str | None = None) -> Predicate:
     return lambda topic, message_schema: topic.endswith(suffixes) and (schema is None or message_schema.name == schema)
 
 
+def _is_script_status_topic(topic: str, _schema: Schema) -> bool:
+    """The status topics of a robot's scripted drivers, `<robot>/script/<cap>[/<instance>]/status`."""
+    return topic.endswith("/status") and "/script/" in topic
+
+
 def _is_transform_topic(topic: str, _schema: Schema) -> bool:
     """The global and per-environment /tf and /tf_static topics; human skeleton transforms are never robot ground truth."""
     return topic in ("tf", "tf_static") or (topic.endswith(("/tf", "/tf_static")) and "/humans/" not in topic)
@@ -325,6 +330,8 @@ _ROUTES: tuple[tuple[Predicate, Handler], ...] = (
     (_topic("/characterization_phase"), _sink(context.record_characterization_phase)),
     (_topic("/characterization_schedule"), _recorder("_schedules")),
     (_topic("/hearing/search_state"), _sink(context.record_hearing_search_state)),
+    (_topic("/ref"), _sink(context.record_robot_ref)),
+    (_is_script_status_topic, _sink(context.record_script_status)),
     (_topic("/state/episode"), _episode),
     (_topic("/state/semantics"), _sink(context.record_semantics)),
     (_topic("/state/robots"), _fleet_snapshot),

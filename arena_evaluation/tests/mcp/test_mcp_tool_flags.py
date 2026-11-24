@@ -41,6 +41,7 @@ TOOL_CLASSES: dict[str, str] = {
     "evaluation_dashboard": "write",
     "evaluation_describe_metric": "read",
     "evaluation_evidence": "read",
+    "evaluation_export_ref": "overwrite",
     "evaluation_extract": "overwrite",
     "evaluation_finding_attach": "overwrite",
     "evaluation_finding_create": "write",

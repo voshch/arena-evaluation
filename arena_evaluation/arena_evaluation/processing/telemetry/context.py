@@ -201,6 +201,80 @@ def record_characterization_phase(sink: TableSink, envelope: Envelope[RosString]
     )
 
 
+def record_robot_ref(sink: TableSink, envelope: Envelope[RosString]) -> None:
+    payload = _json_object(str(envelope.body.data), "ref")
+    if payload is None:
+        return
+    goal = payload.get("goal")
+    sink.append(
+        "robot_ref",
+        robot_row(
+            envelope,
+            episode=_int_or_none(payload.get("episode")),
+            phase=_int_or_none(payload.get("phase")),
+            kind=_str_or_none(payload.get("kind")),
+            goal_x=_float_at(goal, 0),
+            goal_y=_float_at(goal, 1),
+            goal_yaw=_float_at(goal, 2),
+            ref_json=json.dumps(payload.get("ref")),
+            task_json=json.dumps(payload.get("task")),
+        ),
+    )
+
+
+def record_script_status(sink: TableSink, envelope: Envelope[RosString]) -> None:
+    payload = _json_object(str(envelope.body.data), "script status")
+    if payload is None:
+        return
+    fired = payload.get("fired")
+    unresolved = payload.get("unresolved")
+    sink.append(
+        "robot_script_status",
+        robot_row(
+            envelope,
+            cap=_str_or_none(payload.get("cap")),
+            instance=_str_or_none(payload.get("instance")),
+            episode=_int_or_none(payload.get("episode")),
+            phase=_int_or_none(payload.get("phase")),
+            state=_str_or_none(payload.get("state")),
+            progress=_float_or_none(payload.get("progress")),
+            clock=_float_or_none(payload.get("clock")),
+            fired_n=len(fired) if isinstance(fired, list) else 0,
+            unresolved_n=len(unresolved) if isinstance(unresolved, list) else 0,
+            default=bool(payload.get("default", False)),
+            error=_str_or_none(payload.get("error")),
+        ),
+    )
+
+
+def _json_object(payload: str, what: str) -> dict[str, Any] | None:
+    try:
+        decoded = json.loads(payload)
+    except ValueError as error:
+        _log.warning(f"{what} payload rejected: {error!r}")
+        return None
+    if not isinstance(decoded, dict):
+        _log.warning(f"{what} payload rejected: not a JSON object")
+        return None
+    return decoded
+
+
+def _int_or_none(value: object) -> int | None:
+    return int(value) if isinstance(value, int | float) and not isinstance(value, bool) else None
+
+
+def _float_or_none(value: object) -> float | None:
+    return float(value) if isinstance(value, int | float) and not isinstance(value, bool) else None
+
+
+def _str_or_none(value: object) -> str | None:
+    return None if value is None else str(value)
+
+
+def _float_at(values: object, index: int) -> float | None:
+    return _float_or_none(values[index]) if isinstance(values, list) and len(values) > index else None
+
+
 def record_hearing_search_state(sink: TableSink, envelope: Envelope[RosString]) -> None:
     sink.append(
         "robot_hearing_search_state",

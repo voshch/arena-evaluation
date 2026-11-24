@@ -181,6 +181,16 @@ def compromised_table(results: typing.Mapping[str, StepResult], step_map: typing
     return format_table(("contestant", "compromised", "episodes"), table) if table else None
 
 
+def scripted_driver_failure(step: Step, integrity: typing.Iterable[str]) -> str | None:
+    """Why a contestant step must stop, None unless its episode carries the scripted-driver integrity reason."""
+    from arena_runtime.env.adapters import INTEGRITY_REASON
+
+    flags = list(integrity)
+    if step.is_reference or INTEGRITY_REASON not in flags:
+        return None
+    return f"a scripted driver ran in this step ({', '.join(flags)}), scripted drivers cannot be contestants"
+
+
 def step_status(episodes_run: int, episodes_total: int) -> typing.Literal["ok", "partial", "failed"]:
     """How completely a step recorded its episodes, whatever their outcomes."""
     if episodes_run == 0:
@@ -224,6 +234,20 @@ def runtime_launch_args(suite_args: dict[str, str], passthrough: dict[str, str])
     return merged
 
 
+def _contestant_launch_args(contestant: Contestant) -> list[tuple[str, object]]:
+    """The launch key and value of every argument a contestant sets."""
+    pairs: list[tuple[str, object]] = []
+    for raw_key, value in contestant.args.items():
+        key = _launch_key(raw_key)
+        if isinstance(value, dict):
+            if value.get("driver"):
+                pairs.append((key, value["driver"]))
+            pairs.extend((f"{key}.{inner_key}", inner_value) for inner_key, inner_value in value.items() if inner_key != "driver" and inner_value)
+        elif value:
+            pairs.append((key, value))
+    return pairs
+
+
 def build_launch_args(step: Step, simulator: str | None, passthrough: dict[str, str] | None = None) -> list[str]:
     """Return the arena launch argument list for a step, given the simulator name."""
     stage = step.stage
@@ -252,16 +276,8 @@ def build_launch_args(step: Step, simulator: str | None, passthrough: dict[str, 
         else:
             args.append(f"{key}:={value}")
 
-    for raw_key, value in step.contestant.args.items():
-        key = _launch_key(raw_key)
-        if isinstance(value, dict):
-            if value.get("driver"):
-                _append(key, value["driver"])
-            for inner_key, inner_value in value.items():
-                if inner_key != "driver" and inner_value:
-                    _append(f"{key}.{inner_key}", inner_value)
-        elif value:
-            _append(key, value)
+    for key, value in _contestant_launch_args(step.contestant):
+        _append(key, value)
     args += [f"{key}:={value}" for key, value in (passthrough or {}).items() if key not in ("headless", "env_n", "env.n") and key not in own_keys]
     return args
 
@@ -329,8 +345,59 @@ def resolve_planner_identity(contestant: Contestant) -> tuple[str, str]:
     return split_planner_name(contestant.name)
 
 
-def _preflight_contest(contest: Contest) -> list[str]:
-    """Check nav2 contestants reference a local_planner/inter_planner that actually exists."""
+_SCRIPTED_CAPS = ("mobile", "arm", "gripper", "lift")
+_MOBILE_CHOICES = " (nav2, drl, rosnav_rl, external, ...)"
+
+
+def _robot_adapters(robot: str) -> list[tuple[str, str]]:
+    """Cap and adapter kind of every adapter a `robot:=` value selects."""
+    from arena_robots.SetupFile import Config, RobotSetupIdentifier
+    from arena_runtime.env.robot_manager.robots_manager import desugar_robot_entry, split_robot_arg
+
+    adapters: list[tuple[str, str]] = []
+    for entry in split_robot_arg(robot):
+        configs = RobotSetupIdentifier(entry).resolve_sync() if entry.endswith(".yaml") else Config.parse(desugar_robot_entry(entry))
+        adapters.extend(pair for config in configs for pair in config.adapters.items())
+    return adapters
+
+
+def _scripted_caps(args: typing.Iterable[tuple[str, object]]) -> list[str]:
+    """The caps the launch arguments run as scripted, in whichever spelling."""
+    caps: list[str] = []
+    for key, value in args:
+        if key == "robot":
+            caps.extend(cap for cap, kind in _robot_adapters(str(value)) if kind == "scripted")
+            continue
+        cap = key.removeprefix("robot.").removesuffix("_adapter").removesuffix(".adapter")
+        if cap in _SCRIPTED_CAPS and value == "scripted":
+            caps.append(cap)
+    return list(dict.fromkeys(caps))
+
+
+def _scripted_problems(contest: Contest, steps: typing.Iterable[Step] = (), passthrough: typing.Mapping[str, str] | None = None) -> list[str]:
+    """One problem per source and cap that selects `scripted`: contestants, the suite's robots and the launch arguments of the run."""
+    sources: list[tuple[str, list[tuple[str, object]]]] = [(contestant.name, _contestant_launch_args(contestant)) for contestant in contest.contestants]
+    for robot in dict.fromkeys(step.robot for step in steps):
+        sources.append((f"suite robot {robot}", [("robot", robot)]))
+    sources.append(("launch arguments", list((passthrough or {}).items())))
+    problems: list[str] = []
+    for source, args in sources:
+        try:
+            caps = _scripted_caps(args)
+        except (FileNotFoundError, RuntimeError, ValueError) as error:
+            problems.append(f"{source}: the adapters of its robot cannot be read, {str(error).splitlines()[0]}")
+            continue
+        for cap in caps:
+            choices = _MOBILE_CHOICES if cap == "mobile" else ""
+            problems.append(f"{source}: {cap} driver 'scripted' replays a task reference and cannot be a contestant, pick a planner or controller{choices}")
+    return problems
+
+
+def _preflight_contest(contest: Contest, steps: typing.Iterable[Step] = (), passthrough: typing.Mapping[str, str] | None = None) -> list[str]:
+    """Refuse scripted contestants and check nav2 contestants reference a local_planner/inter_planner that actually exists."""
+    scripted = _scripted_problems(contest, steps, passthrough)
+    if scripted:
+        return scripted
     try:
         share = pathlib.Path(get_package_share_directory("arena_robots")) / "config" / "nav2"
     except PackageNotFoundError:

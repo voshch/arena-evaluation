@@ -19,6 +19,7 @@ _ENV_TOKEN = re.compile(r"(env_\d+)")
 _CONTROLLER_SUFFIX = "_controller"
 _POWER_PUBLISHER = "power_publisher"
 _HEARING = "hearing"
+_SCRIPT = "script"
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -62,9 +63,11 @@ def topic_parts(topic: str) -> list[str]:
 
 
 def robot_id_of(parts: Sequence[str], env_id: str) -> str:
-    """Robot named by the segment before the topic name; controller, power-publisher and hearing segments name their robot's parent."""
+    """Robot named by the segment before the topic name. Controller, power-publisher and hearing segments name their robot's parent, and a script segment is followed by the cap and instance of a driver status topic."""
     if len(parts) < 2:
         raise ValueError(f"{'/'.join(parts)!r} names no robot; a robot topic has a robot segment before its name")
+    if _SCRIPT in parts[:-1]:
+        return f"{env_id}_{parts[len(parts) - 1 - parts[::-1].index(_SCRIPT) - 1]}"
     segment = parts[-2]
     if segment == env_id:
         return env_id

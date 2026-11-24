@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from arena_evaluation.processing.telemetry.messages import Envelope, robot_row, value_at
+from arena_evaluation.processing.telemetry.messages import Envelope, robot_row, stamp_ns, value_at
 from arena_evaluation.processing.telemetry.writer import TableSink
 
 if TYPE_CHECKING:
@@ -39,11 +39,13 @@ class ScanRecorder:
 
 def record_joint_states(sink: TableSink, envelope: Envelope[JointState]) -> None:
     state = envelope.body
+    stamp = stamp_ns(state.header)
     for index, name in enumerate(state.name):
         sink.append(
             "robot_joint_states",
             robot_row(
                 envelope,
+                stamp_ns=stamp,
                 joint_name=str(name),
                 position=value_at(state.position, index),
                 velocity=value_at(state.velocity, index),

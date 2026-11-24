@@ -212,6 +212,7 @@ class RobotJointStates(
 ):
     """Joint state of one joint of a robot."""
 
+    stamp_ns = _INT
     position = _FLOAT
     velocity = _FLOAT
     effort = _FLOAT
@@ -349,6 +350,46 @@ class RobotCharacterizationPhase(
     """Characterization phase label of a robot."""
 
     label = _TEXT
+
+
+class RobotPhaseRef(
+    _RobotTelemetry,
+    name="robot_ref",
+    kind=TableKind.TELEMETRY,
+    scope=MetricScope.ROBOT,
+):
+    """One reference message of a robot: the active phase, its goal and the ref block a scripted driver realizes."""
+
+    episode = _INT
+    phase = _INT
+    kind = _TEXT
+    goal_x = _FLOAT
+    goal_y = _FLOAT
+    goal_yaw = _FLOAT
+    ref_json = _TEXT
+    task_json = _TEXT
+
+
+class RobotScriptStatus(
+    _RobotTelemetry,
+    name="robot_script_status",
+    kind=TableKind.TELEMETRY,
+    scope=MetricScope.ROBOT,
+):
+    """One status message of a scripted driver of a robot."""
+
+    row_key: ClassVar[tuple[str, ...]] = ("env_id", "robot_id", "t_ns", "cap", "instance")
+    cap = _TEXT
+    instance = _TEXT
+    episode = _INT
+    phase = _INT
+    state = _TEXT
+    progress = _FLOAT
+    clock = _FLOAT
+    fired_n = _INT
+    unresolved_n = _INT
+    default = _FLAG
+    error = _TEXT
 
 
 class RobotHearingSearchState(
