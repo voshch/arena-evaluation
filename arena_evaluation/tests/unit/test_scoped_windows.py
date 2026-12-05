@@ -218,3 +218,13 @@ _BOUT_SCHEMA: Final[pl.Schema] = pl.Schema(
 
 def _bouts(rows: Sequence[dict[str, object]]) -> pl.DataFrame:
     return _build(rows, {"obstacle_x": None, "obstacle_y": None}, _BOUT_SCHEMA)
+
+
+def test_a_single_sample_bout_lasts_one_sample_period() -> None:
+    windows = _detect_windows(_pair_frame([3.0, 1.9, 3.0, 3.0, 3.0, 3.0], t_s=[0.0, 0.5, 1.0, 1.5, 2.0, 2.5]))
+    assert windows.select("t_start_ns", "t_end_ns").rows() == [(NS_PER_S // 2, NS_PER_S)]
+
+
+def test_a_bout_shorter_than_the_sample_period_keeps_its_own_end() -> None:
+    windows = _detect_windows(_pair_frame([3.0, 1.9, 1.8, 3.0, 3.0, 3.0], t_s=[0.0, 0.5, 0.6, 1.1, 1.6, 2.1]))
+    assert windows.select("t_start_ns", "t_end_ns").rows() == [(NS_PER_S // 2, int(0.6 * NS_PER_S))]

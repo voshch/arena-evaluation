@@ -237,7 +237,7 @@ def _pairs_lf(
 
 
 def detect_encounter_windows_lf(pairs: pl.LazyFrame, params: DetectorParams = DEFAULT_DETECTOR_PARAMS) -> pl.LazyFrame:
-    """Contiguous bouts whose surface clearance <= encounter_edge_distance_m, near gaps bridged."""
+    """Contiguous bouts whose surface clearance <= encounter_edge_distance_m, near gaps bridged, a single-sample bout lasting one sample period."""
     merge_gap_ns = int(params.encounter_merge_gap_s * NS_PER_S)
     samples = pairs.sort(["actor_id", "t_ns"]).with_columns(in_encounter=pl.col("edge_clearance_m") <= params.encounter_edge_distance_m).with_columns(run_id=pl.col("in_encounter").rle_id().over("actor_id"))
     runs = (
@@ -280,6 +280,9 @@ def detect_encounter_windows_lf(pairs: pl.LazyFrame, params: DetectorParams = DE
             )
         ],
     )
+    step_ns = pl.col("t_ns").diff()
+    period_ns = samples.group_by("actor_id").agg(period_ns=step_ns.filter(step_ns > 0).median().cast(pl.Int64))
+    windows = windows.join(period_ns, on="actor_id", how="left").with_columns(t_end_ns=pl.when(pl.col("t_end_ns") > pl.col("t_start_ns")).then(pl.col("t_end_ns")).otherwise(pl.col("t_start_ns") + pl.col("period_ns"))).filter(pl.col("t_end_ns").is_not_null()).drop("period_ns")
     bearing_rad = pl.arctan2(pl.col("actor_y") - pl.col("robot_y"), pl.col("actor_x") - pl.col("robot_x"))
     heading_error_rad = ((pl.col("robot_yaw") - bearing_rad + pl.lit(3.141592653589793)) % pl.lit(TWO_PI_RAD) - pl.lit(3.141592653589793)).abs()
     ped_speed_mps = pl.col("actor_vx").pow(2).add(pl.col("actor_vy").pow(2)).sqrt()
