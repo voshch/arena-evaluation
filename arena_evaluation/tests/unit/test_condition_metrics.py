@@ -1,4 +1,5 @@
 import dataclasses
+import os
 
 import numpy as np
 import pytest
@@ -212,16 +213,33 @@ def test_calculate_success_when_all_true():
     assert set(results) == set(calc.output_keys())
 
 
-def test_recorded_occluder_height_changes_sees_replay():
+def test_recorded_occluder_height_changes_sees_replay(tmp_path):
+    world = "follow_occluder_replay"
+    world_dir = tmp_path / "worlds" / world
+    world_dir.mkdir(parents=True)
+    (world_dir / "world.yaml").write_text(
+        """\
+format: arena-world/2
+levels:
+- id: '0'
+  zones:
+  - {name: room, polygon: [[0, 0], [4, 0], [4, 4], [0, 4]]}
+  objects:
+  - name: furniture
+    model: unused
+    pose: [2, 2]
+    extra: {bbox: [[-0.2, 0.2], [-0.8, 0.8], [0, 1.8]]}
+"""
+    )
     calc = _calc()
-    calc.world = "airport"
-    data = pl.DataFrame({"t_ns": [0], "x": [22.4], "y": [20.6], "yaw": [0.0]})
+    calc.world = world
+    data = pl.DataFrame({"t_ns": [0], "x": [1.0], "y": [2.0], "yaw": [0.0]})
     episode = _episode(data, conditions=[{"op": "always", "p": "robot sees nurse within 12"}])
-    episode.topics = {"pedestrian_arena_peds": _ped_data([0], [["env_0/nurse"]], [[[17.9, 11.8]]])}
+    episode.topics = {"pedestrian_arena_peds": _ped_data([0], [["env_0/nurse"]], [[[3.0, 2.0]]])}
     episode.run = RunMetadata(
         benchmark_id="test",
         planner="nav2",
-        map="airport",
+        map=world,
         stage="test",
         recording_started_at="",
         python_version="",
@@ -229,11 +247,20 @@ def test_recorded_occluder_height_changes_sees_replay():
         modes={},
         params={},
     )
-    assert calc.calculate(episode, {})["condition_success"] is True
-    episode.run.params["task.scenario.sees.occluder_height"] = 1.5
-    assert calc.calculate(episode, {})["condition_success"] is False
-    episode.run.params["task.scenario.sees.occluder_height"] = -1.0
-    assert calc.calculate(episode, {})["condition_success"] is True
+    previous = os.environ.get("ARENA_ASSETS_DIR_LOCAL")
+    os.environ["ARENA_ASSETS_DIR_LOCAL"] = str(tmp_path)
+    try:
+        assert calc.calculate(episode, {})["condition_success"] is True
+        episode.run.params["task.scenario.sees.occluder_height"] = 1.5
+        assert calc.calculate(episode, {})["condition_success"] is False
+        episode.run.params["task.scenario.sees.occluder_height"] = -1.0
+        assert calc.calculate(episode, {})["condition_success"] is True
+        assert (world, None) in _wall_cache and (world, 1.5) in _wall_cache
+    finally:
+        if previous is None:
+            del os.environ["ARENA_ASSETS_DIR_LOCAL"]
+        else:
+            os.environ["ARENA_ASSETS_DIR_LOCAL"] = previous
 
 
 def _gestures(rows):
