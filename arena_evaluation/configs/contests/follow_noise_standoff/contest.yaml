@@ -1,5 +1,4 @@
 # 0.3 m AR(1) position noise and 0.5 s observation delay, standoff rule, recovery on.
-# meshnav (cancel/resend) uses a 0.5 s minimum update period to stay under 2 goals/s.
 - name: nav2_rpp_standoff
   mobile:
     driver: nav2

@@ -1,5 +1,4 @@
 # Four planners x both goal rules, recovery on, no observation noise.
-# meshnav (cancel/resend) uses a 0.5 s minimum update period to stay under 2 goals/s.
 - name: nav2_rpp_standoff
   mobile:
     driver: nav2

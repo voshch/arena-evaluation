@@ -1,4 +1,4 @@
-# Follow benchmark, airport crowd only (noisy-observation contests), seeds 0-4. Pedestrians ignore the robot.
+# Follow benchmark, airport crowd only, seeds 0-4.
 name: follow_crowd
 launch:
   sim: flatsim

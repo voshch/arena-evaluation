@@ -1,5 +1,4 @@
-# Recovery off, behind rule: the robot holds its last goal under the same lost_after budget.
-# meshnav (cancel/resend) uses a 0.5 s minimum update period to stay under 2 goals/s.
+# Recovery off, behind rule.
 - name: nav2_rpp_behind
   mobile:
     driver: nav2

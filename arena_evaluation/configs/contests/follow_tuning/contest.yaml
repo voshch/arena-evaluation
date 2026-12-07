@@ -1,4 +1,4 @@
-# Follow tuning variants, one setting changed from the defaults (A) at a time; behind rule, 0.3 m noise, 0.5 s delay.
+# Follow tuning variants, one setting changed from the defaults (A) at a time, behind rule, 0.3 m noise, 0.5 s delay.
 - name: nav2_A
   mobile:
     driver: nav2

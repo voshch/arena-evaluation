@@ -1,4 +1,4 @@
-# Follow tuning: straight walker and S-bend, seeds 100-102 (disjoint from the benchmark seeds). Pedestrians ignore the robot.
+# Follow tuning: straight walker and S-bend, seeds 100-102.
 name: follow_tuning
 launch:
   sim: flatsim

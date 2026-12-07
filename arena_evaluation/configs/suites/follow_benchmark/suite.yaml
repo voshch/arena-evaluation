@@ -1,4 +1,4 @@
-# Follow benchmark: every follow scenario, seeds 0-4. Pedestrians ignore the robot so it cannot push its target along.
+# Follow benchmark: every follow scenario, seeds 0-4.
 name: follow_benchmark
 launch:
   sim: flatsim

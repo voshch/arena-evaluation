@@ -1,4 +1,4 @@
-# Follow benchmark, a group crossing between the robot and the nurse (D19 occlusion gap), seeds 0-4. Pedestrians ignore the robot.
+# Follow benchmark, a group crossing between the robot and the nurse, seeds 0-4.
 name: follow_group
 launch:
   sim: flatsim
