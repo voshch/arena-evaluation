@@ -211,7 +211,7 @@ def test_process_episode_replays_the_task_on_the_episode_world(
             restricted=False,
         )
     ]
-    _wall_cache[WORLD] = None
+    _wall_cache[(WORLD, None)] = None
     folders, descriptor = _episode(tmp_path)
     rows = ProcessingPipeline(folders, workers=1).process_episode(descriptor)
     assert [row["robot"] for row in rows] == [ROBOT]

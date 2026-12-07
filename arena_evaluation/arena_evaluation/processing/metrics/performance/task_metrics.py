@@ -7,7 +7,7 @@ import numpy as np
 import polars as pl
 from arena_simulation_setup.shared.conditions import EpisodeCondition
 from arena_simulation_setup.shared.judge import ConditionMonitor, PhaseMonitor, Zones
-from arena_simulation_setup.shared.task import GoToPhase, TaskPhase
+from arena_simulation_setup.shared.task import FollowPhase, GoToPhase, TaskPhase
 from arena_simulation_setup.utils.geometry import Orientation, Pose, Position
 
 from arena_evaluation.processing.metrics.base import BaseMetricCalculator, Direction
@@ -22,6 +22,7 @@ from arena_evaluation.processing.metrics.ecological.condition_metrics import (
     clips_on_axis,
     load_wall_grid,
     load_zone_geometry,
+    occluder_height,
     robot_holding_series,
 )
 from arena_evaluation.processing.metrics.ecological.mechanism_common import (
@@ -206,7 +207,7 @@ class TaskReplayCalculator(BaseMetricCalculator):
             ped_roster=ped_roster(peds_df),
             yaw=poses["yaw"].to_numpy(),
             fleet=resample_fleet(episode.fleet, t_ns, robot),
-            walls=load_wall_grid(self.world),
+            walls=load_wall_grid(self.world, occluder_height(episode)),
             clips=clips_on_axis(peds_df, gestures, t_ns),
             holding=robot_holding_series(events, robot),
             peds_frames=peds_frames,
@@ -252,7 +253,7 @@ def _replay_phase_step(
             phase = attrs.evolve(phase, pose=Pose(Position(x, y), Orientation.from_yaw(yaw)))
             monitor.phase = phase
         closing = i == hi - 1 and index in met | failed
-        action_done = None if isinstance(phase, GoToPhase) else closing
+        action_done = None if isinstance(phase, (FollowPhase, GoToPhase)) else closing
         signal = phase.signal if isinstance(phase, GoToPhase) and phase.signal and closing else None
         for cond, cmon in scoped:
             first = cond.get("from", 0) or 0
@@ -269,11 +270,15 @@ def _replay_phase_step(
     if index in met:
         if monitor.misfire is not None:
             return [f"phase {index} recorded as met but {monitor.misfire} in replay"]
+        if monitor.lost:
+            return [f"phase {index} recorded as met but lost in replay"]
         if not replay_met:
             return [f"phase {index} recorded as met but not met in replay"]
         return []
     if index in failed:
         return [f"phase {index} recorded as failed but met in replay"] if replay_met else []
+    if index not in dropped and monitor.lost:
+        return [f"phase {index} lost in replay but still pending in the record"]
     if index not in dropped and replay_met:
         return [f"phase {index} met in replay but still pending in the record"]
     return []

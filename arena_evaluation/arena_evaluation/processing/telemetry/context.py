@@ -208,6 +208,48 @@ def record_hearing_search_state(sink: TableSink, envelope: Envelope[RosString]) 
     )
 
 
+def record_follow_status(sink: TableSink, envelope: Envelope[RosString]) -> None:
+    try:
+        status = json.loads(str(envelope.body.data))
+    except json.JSONDecodeError:
+        return
+    if not isinstance(status, dict):
+        return
+    goal = status.get("last_goal")
+    goal = goal if isinstance(goal, list) and len(goal) == 3 else (None, None, None)
+    sink.append(
+        "robot_follow_status",
+        robot_row(
+            envelope,
+            t=_number(status.get("t")),
+            state=_text(status.get("state")),
+            seen=_flag(status.get("seen")),
+            distance=_number(status.get("distance")),
+            distance_error=_number(status.get("distance_error")),
+            goal_sent=_flag(status.get("goal_sent")),
+            method=_text(status.get("method")),
+            standing=_flag(status.get("standing")),
+            rule=_text(status.get("rule")),
+            recovery=_flag(status.get("recovery")),
+            goal_x=_number(goal[0]),
+            goal_y=_number(goal[1]),
+            goal_yaw=_number(goal[2]),
+        ),
+    )
+
+
+def _number(value: object) -> float | None:
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def _flag(value: object) -> bool | None:
+    return value if isinstance(value, bool) else None
+
+
+def _text(value: object) -> str | None:
+    return value if isinstance(value, str) else None
+
+
 class ScheduleRecorder:
     """Keeps the characterization schedule the sweep actually ran: the latest valid payload per robot wins."""
 

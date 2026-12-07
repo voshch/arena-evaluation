@@ -31,7 +31,7 @@ from arena_evaluation.processing.metrics.ecological.condition_metrics import (
     robot_holding_series,
 )
 from arena_evaluation.processing.pedestrian_frames import frames_of
-from arena_evaluation.storage.schemas import AlignedEpisodeBundle
+from arena_evaluation.storage.schemas import AlignedEpisodeBundle, RunMetadata
 from snapshot_rows import snapshot_frame
 
 
@@ -191,7 +191,7 @@ def test_calculate_success_when_all_true():
     calc = _calc()
     calc.world = "synthetic_conditions3"
     world_cache["synthetic_conditions3"] = [_square("pharmacy")]
-    _wall_cache["synthetic_conditions3"] = None
+    _wall_cache[("synthetic_conditions3", None)] = None
 
     data = pl.DataFrame(
         {
@@ -210,6 +210,30 @@ def test_calculate_success_when_all_true():
     assert results["clauses_total"] == 1
 
     assert set(results) == set(calc.output_keys())
+
+
+def test_recorded_occluder_height_changes_sees_replay():
+    calc = _calc()
+    calc.world = "airport"
+    data = pl.DataFrame({"t_ns": [0], "x": [22.4], "y": [20.6], "yaw": [0.0]})
+    episode = _episode(data, conditions=[{"op": "always", "p": "robot sees nurse within 12"}])
+    episode.topics = {"pedestrian_arena_peds": _ped_data([0], [["env_0/nurse"]], [[[17.9, 11.8]]])}
+    episode.run = RunMetadata(
+        benchmark_id="test",
+        planner="nav2",
+        map="airport",
+        stage="test",
+        recording_started_at="",
+        python_version="",
+        ros_distro="",
+        modes={},
+        params={},
+    )
+    assert calc.calculate(episode, {})["condition_success"] is True
+    episode.run.params["task.scenario.sees.occluder_height"] = 1.5
+    assert calc.calculate(episode, {})["condition_success"] is False
+    episode.run.params["task.scenario.sees.occluder_height"] = -1.0
+    assert calc.calculate(episode, {})["condition_success"] is True
 
 
 def _gestures(rows):
@@ -270,7 +294,7 @@ def test_calculate_plays_atom_from_the_recorded_gestures():
     calc = _calc()
     calc.world = "synthetic_conditions4"
     world_cache["synthetic_conditions4"] = [_square("pharmacy")]
-    _wall_cache["synthetic_conditions4"] = None
+    _wall_cache[("synthetic_conditions4", None)] = None
     times = [0, 1_000_000_000, 2_000_000_000]
     data = pl.DataFrame({"t_ns": times, "x": [1.0] * 3, "y": [1.0] * 3, "yaw": [0.0] * 3})
     peds = pl.DataFrame(
@@ -400,7 +424,7 @@ def test_calculate_holds_atom_from_the_recorded_holding():
     calc = _calc()
     calc.world = "synthetic_conditions5"
     world_cache["synthetic_conditions5"] = [_square("pharmacy")]
-    _wall_cache["synthetic_conditions5"] = None
+    _wall_cache[("synthetic_conditions5", None)] = None
     times = [0, 1_000_000_000, 2_000_000_000]
     data = pl.DataFrame({"t_ns": times, "x": [1.0] * 3, "y": [1.0] * 3, "yaw": [0.0] * 3})
     conditions = [{"op": "eventually", "p": "robot holds cup_1"}, {"op": "never", "p": "robot holds crate"}, {"op": "eventually", "p": "robot holds crate"}]
@@ -415,7 +439,7 @@ def test_calculate_holds_atom_is_unknown_when_the_recording_never_measured_holdi
     calc = _calc()
     calc.world = "synthetic_conditions6"
     world_cache["synthetic_conditions6"] = [_square("pharmacy")]
-    _wall_cache["synthetic_conditions6"] = None
+    _wall_cache[("synthetic_conditions6", None)] = None
     times = [0, 1_000_000_000]
     data = pl.DataFrame({"t_ns": times, "x": [1.0] * 2, "y": [1.0] * 2, "yaw": [0.0] * 2})
     episode = _episode(data, conditions=[{"op": "eventually", "p": "robot holds cup_1"}])

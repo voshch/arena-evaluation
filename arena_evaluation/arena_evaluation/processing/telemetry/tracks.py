@@ -129,6 +129,10 @@ class KinematicsRecorder:
             ),
         )
 
+    def discard_poses(self, refs: set[RobotRef]) -> None:
+        for ref in refs:
+            self._poses.pop(ref, None)
+
     def finalize(self, pedestrians: frozenset[str]) -> None:
         """Write the tracks and odometry tables, leaving out the ground truth under a pedestrian's frame namespace."""
         tracks = {ref: _ground_truth_track(samples) for ref, samples in self._poses.items() if self._namespaces[ref] not in pedestrians}

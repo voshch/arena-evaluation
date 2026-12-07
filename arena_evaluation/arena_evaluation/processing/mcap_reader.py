@@ -66,6 +66,7 @@ _AGENT_META_SCHEMA = "arena_humansim_msgs/msg/AgentMeta"
 _INTERACTION_FRAME_SCHEMA = "arena_humansim_msgs/msg/InteractionFrame"
 _ANIMATION_STATES_SCHEMA = "arena_people_msgs/msg/AnimationStates"
 _GOAL_POSE_SCHEMA = "geometry_msgs/msg/PoseStamped"
+_STRING_SCHEMA = "std_msgs/msg/String"
 _OCCUPANCY_GRID_SCHEMA = "nav_msgs/msg/OccupancyGrid"
 _STATIC_ANCHOR_CHILD = re.compile(r"(env_\d+)(?:/map)?")
 _MAP_ANCHOR_CHILD = re.compile(r"(env_\d+)/map")
@@ -203,7 +204,13 @@ def _recorder(attribute: str) -> Handler:
 
 def _frame(table: str) -> Handler:
     """Route an agent frame to a pedestrian table."""
-    return lambda ingest, _topic, envelope: ingest._pedestrians.record_frame(table, envelope)
+
+    def route(ingest: _Ingest, _topic: str, envelope: Envelope) -> None:
+        ingest._pedestrians.record_frame(table, envelope)
+        if table == ARENA_TABLE and envelope.ref is not None:
+            ingest._pedestrian_refs.update(RobotRef(env_id=envelope.ref.env_id, robot_id=f"{envelope.ref.env_id}_{ped.name.rsplit('/', 1)[-1]}") for ped in envelope.body.pedestrians)
+
+    return route
 
 
 def _grid(kind: str) -> Handler:
@@ -325,6 +332,7 @@ _ROUTES: tuple[tuple[Predicate, Handler], ...] = (
     (_topic("/characterization_phase"), _sink(context.record_characterization_phase)),
     (_topic("/characterization_schedule"), _recorder("_schedules")),
     (_topic("/hearing/search_state"), _sink(context.record_hearing_search_state)),
+    (_topic("/follow/status", schema=_STRING_SCHEMA), _sink(context.record_follow_status)),
     (_topic("/state/episode"), _episode),
     (_topic("/state/semantics"), _sink(context.record_semantics)),
     (_topic("/state/robots"), _fleet_snapshot),
@@ -350,6 +358,7 @@ class _Ingest:
         self._environment = environment
         self._base_frames = base_frames
         self._warned_topics: set[str] = set()
+        self._pedestrian_refs: set[RobotRef] = set()
         self._kinematics = tracks.KinematicsRecorder(sink)
         self._pedestrians = PedestrianRecorder(sink)
         self._scans = sensors.ScanRecorder(sink)
@@ -387,6 +396,7 @@ class _Ingest:
         return self._pedestrians.frames()
 
     def finish(self) -> None:
+        self._kinematics.discard_poses(self._pedestrian_refs)
         self._kinematics.finalize(self._pedestrians.names())
         self._schedules.write(self._sink)
         self._sink.close()

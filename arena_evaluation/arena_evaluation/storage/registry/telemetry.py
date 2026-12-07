@@ -351,6 +351,29 @@ class RobotCharacterizationPhase(
     label = _TEXT
 
 
+class RobotFollowStatus(
+    _RobotTelemetry,
+    name="robot_follow_status",
+    kind=TableKind.TELEMETRY,
+    scope=MetricScope.ROBOT,
+):
+    """One per-tick status of a follow phase, as published on the robot's follow/status topic."""
+
+    t = _FLOAT
+    state = _TEXT
+    seen = _FLAG
+    distance = _FLOAT
+    distance_error = _FLOAT
+    goal_sent = _FLAG
+    method = _TEXT
+    standing = _FLAG
+    rule = _TEXT
+    recovery = _FLAG
+    goal_x = _FLOAT
+    goal_y = _FLOAT
+    goal_yaw = _FLOAT
+
+
 class RobotHearingSearchState(
     _RobotTelemetry,
     name="robot_hearing_search_state",

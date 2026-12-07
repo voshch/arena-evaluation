@@ -13,7 +13,7 @@ from arena_simulation_setup.shared.task import GoToPhase, TaskPhase
 from arena_evaluation.processing.metrics.base import BaseMetricCalculator, Direction
 from arena_evaluation.processing.metrics.common.events import reconstruct_events
 from arena_evaluation.processing.metrics.common.rosters import ped_aliases
-from arena_evaluation.processing.metrics.ecological.condition_metrics import load_wall_grid
+from arena_evaluation.processing.metrics.ecological.condition_metrics import load_wall_grid, occluder_height
 from arena_evaluation.processing.metrics.performance.task_metrics import (
     _robot_events,
     _split_indices,
@@ -299,7 +299,7 @@ class SearchMetricsCalculator(BaseMetricCalculator):
             grid = grid_for_map(episode.map, episode.run_dir, self.robot_params.robot_radius)
         except FileNotFoundError:
             grid = None
-        walls = load_wall_grid(self.world) if self.world else None
+        walls = load_wall_grid(self.world, occluder_height(episode)) if self.world else None
         return self.calculate_on_grid(episode, prior_results, grid, walls)
 
     def calculate_on_grid(self, episode: AlignedEpisodeBundle, prior_results: dict[str, typing.Any], grid: StaticGrid | None, walls: WallGrid | None) -> dict[str, typing.Any]:

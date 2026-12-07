@@ -1,0 +1,31 @@
+# Follow tuning: straight walker and S-bend, seeds 100-102 (disjoint from the benchmark seeds). Pedestrians ignore the robot.
+name: follow_tuning
+launch:
+  sim: flatsim
+  headless: true
+  lockstep: true
+  lockstep.paused: false
+  human.robots.visible: 'false'
+stages:
+- name: follow_straight
+  map: map_empty
+  robot: jackal
+  tm_robots: scenario
+  tm_obstacles: scenario
+  episodes: 3
+  seed: 100
+  timeout: 90s
+  config:
+    scenario:
+      file: follow_straight
+- name: follow_sbend
+  map: sbend_corridor
+  robot: jackal
+  tm_robots: scenario
+  tm_obstacles: scenario
+  episodes: 3
+  seed: 100
+  timeout: 150s
+  config:
+    scenario:
+      file: follow_sbend

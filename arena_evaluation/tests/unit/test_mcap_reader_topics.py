@@ -434,6 +434,13 @@ def _every_topic_bag(path: pathlib.Path) -> pathlib.Path:
         ),
         ("/env_0/jackal/characterization_phase", STRING, {"data": "ramp_up"}, 2 * SEC),
         (
+            "/env_0/jackal/follow/status",
+            STRING,
+            {"data": json.dumps({"t": 1.5, "state": "SEEK", "seen": False, "distance": 3.0, "distance_error": 1.8, "goal_sent": True, "method": "update", "standing": False, "rule": "standoff", "recovery": True, "last_goal": [1.0, 2.0, 0.5]})},
+            2 * SEC,
+        ),
+        ("/env_0/jackal/follow/status", STRING, {"data": json.dumps({"t": 1.6, "state": "FOLLOW", "seen": True, "distance": None, "last_goal": None, "goal_sent": False})}, 3 * SEC),
+        (
             "/env_0/jackal/characterization_schedule",
             STRING,
             _schedule(("a", 0.2), ("b", 0.4)),
@@ -655,6 +662,7 @@ def _every_topic_bag(path: pathlib.Path) -> pathlib.Path:
                     _transform("map", "env_0/jackal/base_link", 4.0, 5.0, YAW_HALF_PI),
                     _transform("map", "env_0/map", 0.0, 0.0),
                     _transform("env_0/jackal/odom", "env_0/jackal/base_link", 9.0, 9.0),
+                    _transform("map", "env_0/alice/base_link", 3.0, 4.0),
                 ]
             },
             4 * SEC,
@@ -886,6 +894,33 @@ def test_monitor_power_energy_and_plan_topics(every_topic: tuple[pathlib.Path, d
     assert plan["yaw"].to_list() == pytest.approx([0.0, math.pi / 2])
 
 
+def test_follow_status_becomes_one_row_per_message(every_topic: tuple[pathlib.Path, dict]):
+    _, bundles = every_topic
+
+    rows = bundles["env_0_jackal"].robot_follow_status.collect().sort("t_ns")
+    assert rows["t_ns"].to_list() == [2 * SEC, 3 * SEC]
+    assert rows.row(0, named=True) == {
+        "t_ns": 2 * SEC,
+        "env_id": "env_0",
+        "robot_id": "env_0_jackal",
+        "t": 1.5,
+        "state": "SEEK",
+        "seen": False,
+        "distance": 3.0,
+        "distance_error": 1.8,
+        "goal_sent": True,
+        "method": "update",
+        "standing": False,
+        "rule": "standoff",
+        "recovery": True,
+        "goal_x": 1.0,
+        "goal_y": 2.0,
+        "goal_yaw": 0.5,
+    }
+    second = rows.row(1, named=True)
+    assert (second["state"], second["seen"], second["distance"], second["goal_x"], second["method"]) == ("FOLLOW", True, None, None, None)
+
+
 def test_task_pose_and_initialpose_topics(every_topic: tuple[pathlib.Path, dict]):
     _, bundles = every_topic
     jackal = bundles["env_0_jackal"]
@@ -906,13 +941,20 @@ def test_tf_keeps_every_transform_and_extracts_map_to_base_ground_truth(
     _, bundles = every_topic
     jackal = bundles["env_0_jackal"]
 
-    assert len(jackal.tf.collect()) == 3
+    assert len(jackal.tf.collect()) == 4
     assert len(jackal.tf_static.collect()) == 3
     tracks = jackal.robot_tracks.collect()
     assert tracks.select("t_ns", "x", "y", "yaw", "pose_source").rows() == [
         (0, 0.0, 0.0, 0.0, "tf_gt"),
         (4 * SEC, 4.0, 5.0, pytest.approx(math.pi / 2), "tf_gt"),
     ]
+
+
+def test_pedestrian_base_frames_are_not_robot_tracks(every_topic: tuple[pathlib.Path, dict]):
+    out, bundles = every_topic
+
+    assert "env_0_alice" not in bundles
+    assert pl.read_parquet(out / "robot_tracks.parquet")["robot_id"].unique().to_list() == ["env_0_jackal"]
 
 
 def test_reader_rejects_a_directory_without_bags(tmp_path: pathlib.Path):
