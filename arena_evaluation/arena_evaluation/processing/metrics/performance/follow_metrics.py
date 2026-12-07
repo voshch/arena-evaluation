@@ -7,6 +7,7 @@ import numpy as np
 import polars as pl
 
 from arena_evaluation.processing.metrics.base import BaseMetricCalculator, Direction
+from arena_evaluation.processing.metrics.common.rosters import strip_env
 from arena_evaluation.storage.registry import Metric, MetricScope, define_metric
 from arena_evaluation.storage.schemas import AlignedEpisodeBundle
 
@@ -35,7 +36,7 @@ FOLLOW_TIME_TO_RECOVER_MEAN_S = _define("follow_time_to_recover_mean_s", pl.Floa
 FOLLOW_GOAL_RATE_HZ = _define("follow_goal_rate_hz", pl.Float64, "Hz", "Follow goals sent per status second.")
 FOLLOW_UPDATES = _define("follow_updates", pl.Int64, "", "Follow goals sent as an update of the running goal.")
 FOLLOW_RESENDS = _define("follow_resends", pl.Int64, "", "Follow goals sent as a resend of a new goal.")
-FOLLOW_MIN_CLEARANCE_M = _define("follow_min_clearance_m", pl.Float64, "m", "Smallest robot-person distance minus the robot radius and the person's disc radius.")
+FOLLOW_MIN_CLEARANCE_M = _define("follow_min_clearance_m", pl.Float64, "m", "Smallest robot-person distance minus the robot radius and the followed person's disc radius.")
 FOLLOW_CLOSE_PASSES = _define("follow_close_passes", pl.Int64, "", "Number of maximal runs of status rows with a clearance below 0.5 m.")
 FOLLOW_STALLS = _define("follow_stalls", pl.Int64, "", "Follow goals after which the robot stood still for 1 s, more than 0.5 m from the goal, within 3 s.")
 FOLLOW_TURN_AWAYS = _define("follow_turn_aways", pl.Int64, "", "Follow goals sent from more than 0.5 m away after which the robot, staying more than 0.5 m from the goal for 2 s, turned its heading error up by more than 90 degrees.")
@@ -150,22 +151,24 @@ class FollowMetricsCalculator(BaseMetricCalculator):
         }
 
     def _clearance(self, episode: AlignedEpisodeBundle, rows: pl.DataFrame) -> dict[str, typing.Any]:
-        ped_radius = self._ped_radius(episode)
+        radii = {target: self._ped_radius(episode, target) for target in rows["target"].drop_nulls().unique().to_list()}
+        ped_radius = np.array([np.nan if radii.get(target) is None else radii[target] for target in rows["target"].to_list()], dtype=np.float64)
         distance = rows["distance"].to_numpy().astype(np.float64)
-        valid = ~np.isnan(distance)
-        if ped_radius is None or not valid.any():
+        valid = ~np.isnan(distance) & ~np.isnan(ped_radius)
+        if not valid.any():
             return {}
-        clearance = distance[valid] - self.robot_params.robot_radius - ped_radius
+        clearance = distance[valid] - self.robot_params.robot_radius - ped_radius[valid]
         return {
             "follow_min_clearance_m": float(np.min(clearance)),
             "follow_close_passes": len(_runs(clearance < CLOSE_PASS_CLEARANCE_M)),
         }
 
-    def _ped_radius(self, episode: AlignedEpisodeBundle) -> float | None:
+    def _ped_radius(self, episode: AlignedEpisodeBundle, target: str) -> float | None:
         peds = self.native_ped_frame(episode)
         if peds is None or "radius_m" not in peds.columns:
             return None
-        radii = peds["radius_m"].drop_nulls().drop_nans()
+        bare = peds["ped_name"].map_elements(strip_env, return_dtype=pl.String)
+        radii = peds.filter((bare == target) | bare.str.starts_with(f"{target}/"))["radius_m"].drop_nulls().drop_nans()
         return float(radii[0]) if len(radii) else None
 
     def _motion(self, episode: AlignedEpisodeBundle, rows: pl.DataFrame) -> dict[str, typing.Any]:

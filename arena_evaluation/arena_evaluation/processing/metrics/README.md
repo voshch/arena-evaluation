@@ -156,7 +156,7 @@ Scores following distance, visibility, goal updates and motion from `robot_follo
 and the robot track. Code: `performance/follow_metrics.py`, columns of `fact_robots`.
 Every key is NULL without timed follow status rows. Distance errors need a recorded
 distance error; recovery share needs a loss and recovery time needs a recovery. Clearance
-needs a pedestrian radius and a recorded distance. Motion counts need at least two poses.
+needs the followed pedestrian's radius, matched by the status `target`, and a recorded distance. Motion counts need at least two poses.
 
 | Key | Unit | Definition |
 |---|---|---|
@@ -167,7 +167,7 @@ needs a pedestrian radius and a recorded distance. Motion counts need at least t
 | `follow_time_to_recover_mean_s` | s | mean time from loss to the first seen row of recovered runs |
 | `follow_goal_rate_hz` | Hz | sent goals divided by status time span, NULL when the span is zero |
 | `follow_updates`, `follow_resends` | count | sent goals marked as update or resend |
-| `follow_min_clearance_m` | m | minimum center distance less robot and pedestrian radii |
+| `follow_min_clearance_m` | m | minimum center distance less the robot radius and the followed pedestrian's radius |
 | `follow_close_passes` | count | consecutive runs with clearance below 0.5 m |
 | `follow_stalls` | count | goals followed within 3 s by at least 1 s below 0.05 m/s and over 0.5 m from the goal |
 | `follow_turn_aways` | count | goals followed by a heading-error increase over 90 degrees within 2 s while remaining over 0.5 m away |

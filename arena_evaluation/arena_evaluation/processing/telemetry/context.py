@@ -222,6 +222,7 @@ def record_follow_status(sink: TableSink, envelope: Envelope[RosString]) -> None
         robot_row(
             envelope,
             t=_number(status.get("t")),
+            target=_text(status.get("target")),
             state=_text(status.get("state")),
             seen=_flag(status.get("seen")),
             distance=_number(status.get("distance")),

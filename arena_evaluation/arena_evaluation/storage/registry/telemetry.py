@@ -360,6 +360,7 @@ class RobotFollowStatus(
     """One per-tick status of a follow phase, as published on the robot's follow/status topic."""
 
     t = _FLOAT
+    target = _TEXT
     state = _TEXT
     seen = _FLAG
     distance = _FLOAT

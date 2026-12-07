@@ -436,7 +436,7 @@ def _every_topic_bag(path: pathlib.Path) -> pathlib.Path:
         (
             "/env_0/jackal/follow/status",
             STRING,
-            {"data": json.dumps({"t": 1.5, "state": "SEEK", "seen": False, "distance": 3.0, "distance_error": 1.8, "goal_sent": True, "method": "update", "standing": False, "rule": "standoff", "recovery": True, "last_goal": [1.0, 2.0, 0.5]})},
+            {"data": json.dumps({"t": 1.5, "target": "nurse", "state": "SEEK", "seen": False, "distance": 3.0, "distance_error": 1.8, "goal_sent": True, "method": "update", "standing": False, "rule": "standoff", "recovery": True, "last_goal": [1.0, 2.0, 0.5]})},
             2 * SEC,
         ),
         ("/env_0/jackal/follow/status", STRING, {"data": json.dumps({"t": 1.6, "state": "FOLLOW", "seen": True, "distance": None, "last_goal": None, "goal_sent": False})}, 3 * SEC),
@@ -904,6 +904,7 @@ def test_follow_status_becomes_one_row_per_message(every_topic: tuple[pathlib.Pa
         "env_id": "env_0",
         "robot_id": "env_0_jackal",
         "t": 1.5,
+        "target": "nurse",
         "state": "SEEK",
         "seen": False,
         "distance": 3.0,

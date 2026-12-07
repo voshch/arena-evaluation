@@ -12,6 +12,7 @@ from arena_evaluation.storage.schemas import AlignedEpisodeBundle
 SEC = 1_000_000_000
 ROBOT_RADIUS = 0.25
 PED_RADIUS = 0.3
+BYSTANDER_RADIUS = 0.9
 
 
 def status(times, seen, distance=None, error=None, sent=None, method=None, goals=None):
@@ -21,6 +22,7 @@ def status(times, seen, distance=None, error=None, sent=None, method=None, goals
         {
             "t_ns": [round(t * SEC) for t in times],
             "t": [float(t) for t in times],
+            "target": ["nurse"] * n,
             "seen": seen,
             "distance": distance or [None] * n,
             "distance_error": error or [None] * n,
@@ -29,7 +31,7 @@ def status(times, seen, distance=None, error=None, sent=None, method=None, goals
             "goal_x": [g[0] if g else None for g in goals],
             "goal_y": [g[1] if g else None for g in goals],
         },
-        schema_overrides={"distance": pl.Float64, "distance_error": pl.Float64, "method": pl.String, "goal_x": pl.Float64, "goal_y": pl.Float64},
+        schema_overrides={"target": pl.String, "distance": pl.Float64, "distance_error": pl.Float64, "method": pl.String, "goal_x": pl.Float64, "goal_y": pl.Float64},
     )
 
 
@@ -38,7 +40,8 @@ def episode(rows, tracks=None, ped_radius=PED_RADIUS):
     if tracks is not None:
         topics["robot_tracks"] = pl.DataFrame({"t_ns": [round(t * SEC) for t, *_ in tracks], "x": [p[1] for p in tracks], "y": [p[2] for p in tracks], "yaw": [p[3] for p in tracks]})
     if ped_radius is not None:
-        peds = flat_peds([(0, [{"x": 0.0, "y": 0.0}])]).with_columns(radius_m=pl.lit(ped_radius, dtype=pl.Float64))
+        peds = flat_peds([(0, [{"x": 0.0, "y": 0.0, "ped_name": "env_0/bystander"}, {"x": 0.0, "y": 0.0, "ped_name": "env_0/nurse"}])])
+        peds = peds.with_columns(radius_m=pl.Series([BYSTANDER_RADIUS, ped_radius], dtype=pl.Float64))
         topics["pedestrian_arena_peds"] = peds
     return AlignedEpisodeBundle(episode_id=1, data=pl.DataFrame({"t_ns": [0]}), start_pos=[0.0, 0.0, 0.0], goal_pos=[1.0, 0.0], topics=topics)
 
@@ -81,7 +84,7 @@ def test_goal_rate_updates_and_resends(result):
     assert (result["follow_updates"], result["follow_resends"]) == (2, 1)
 
 
-def test_clearance_subtracts_both_radii_and_counts_close_passes(result):
+def test_clearance_subtracts_the_robot_and_target_radii_and_counts_close_passes(result):
     assert result["follow_min_clearance_m"] == pytest.approx(0.05)
     assert result["follow_close_passes"] == 2
 
