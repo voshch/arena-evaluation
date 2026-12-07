@@ -17,7 +17,7 @@ from arena_runtime_msgs.msg import RobotFleet, RobotState
 from geometry_msgs.msg import PoseWithCovarianceStamped, TransformStamped
 from mcap.reader import make_reader
 from rclpy.parameter import Parameter
-from rclpy.serialization import deserialize_message
+from rclpy.serialization import deserialize_message, serialize_message
 from std_msgs.msg import String
 from tf2_msgs.msg import TFMessage
 
@@ -53,6 +53,7 @@ def _bare_node(
     node._throttle_gates = {}
     node._tf_lock = threading.Lock()
     node._tf_last_written = {}
+    node._tf_intervals_ns = {}
     node.record_rates_hz = record_rates_hz if record_rates_hz is not None else {}
     node.tf_frames = []
     node.env_ns_root = "/env_0"
@@ -95,8 +96,8 @@ def _transform(frame_id: str, child_frame_id: str, x: float, stamp_ns: int) -> T
     return tf
 
 
-def _tf_message(*pairs: tuple[str, str, float, int]) -> TFMessage:
-    return TFMessage(transforms=[_transform(*pair) for pair in pairs])
+def _tf_message(*pairs: tuple[str, str, float, int]) -> bytes:
+    return serialize_message(TFMessage(transforms=[_transform(*pair) for pair in pairs]))
 
 
 def _tf_writes(

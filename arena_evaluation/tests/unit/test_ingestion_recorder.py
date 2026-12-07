@@ -63,10 +63,8 @@ def _transform(frame_id: str, child_frame_id: str, x: float = 0.0, stamp_ns: int
     return tf
 
 
-def _tf_message(*pairs) -> TFMessage:
-    msg = TFMessage()
-    msg.transforms = [_transform(*pair) for pair in pairs]
-    return msg
+def _tf_message(*pairs) -> bytes:
+    return serialize_message(TFMessage(transforms=[_transform(*pair) for pair in pairs]))
 
 
 def _make_run_metadata(**overrides) -> RunMetadata:
@@ -110,6 +108,7 @@ def _bare_node(**overrides) -> DataRecorderNode:
     node.writer_lock = threading.Lock()
     node._tf_lock = threading.Lock()
     node._tf_last_written = {}
+    node._tf_intervals_ns = {}
     node.tf_frames = list(_TF_FRAMES)
     node._topic_registry = {}
     node.topics_metadata = {}
@@ -416,7 +415,7 @@ def test_stop_episode_keeps_the_transforms_already_written(tmp_path):
 def test_clock_backward_jump_clears_the_tf_frame_state():
     node = _bare_node(current_time=10_000_000_000)
     node._tf_callback(_tf_message(("map", "odom", 1.0, 9_000_000_000)))
-    assert node._tf_last_written == {("map", "odom"): 9_000_000_000}
+    assert node._tf_last_written == {(b"map", b"odom"): 9_000_000_000}
     msg = Clock()
     msg.clock.sec = 5
 
