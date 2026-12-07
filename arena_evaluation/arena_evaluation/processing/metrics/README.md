@@ -28,6 +28,7 @@ Each calculator declares:
 - **Energy units:** Energy is reported in watt-hours (Wh). `specific_cost_of_transport` uses total energy consumed.
 - **VLN metrics:** `vln_metrics` scores against a geodesic distance field from the goal (the robot's last goto in `EpisodeRecord.phases`, read from its map-frame `map_poses`, so planners without a global plan are scored against their real goal), an 8-connected Dijkstra over the Theta* grid (same map, robot-radius dilation and start/goal clearing). `ne` is the any-angle Theta* length from the final pose, `osr` whether the pose nearest to the goal on the field is within the goal tolerance by the same measure, `success_geodesic` is `success` with `ne` within it, `spl_geodesic` weights that by the Theta* length (chained the same way) (Anderson et al. 2018), `ndtw` compares the robot path to the Theta* path, chained through the earlier gotos of the recorded phases, both resampled every 0.25 m (Ilharco et al. 2019), `sdtw` is `success_geodesic * ndtw`, and `stuck` flags a failed episode with a 10 s stretch moving under 0.2 m and turning under 15 degrees (VLN-PE). The success threshold is the `tolerance_radius` of that last goto, the one the task generator judged it by, so a VLN suite sets `task.episode.goto_pose.tolerance.radius` to 3.0 (VLN-CE). Geodesic outputs are `None` when the map does not resolve or the pose falls on an unreachable cell, every geodesic output is `None` for recordings without a goto phase, and every output but `ne` and `stuck` is `None` when that goto carries no tolerance. `goal_inputs` labels what the planner was given, joined by `+`: `pose`, `pose:oracle` (a pose inside a named target, which hands over the grounding), `instruction` (authored text or the named target), `instruction:route` (walking directions rendered from the map) or `instruction:coordinates` (the bare goal coordinates), so tables can keep native and derived inputs apart.
 - **Task replay:** `task_replay` re-judges each phase of the robot's `EpisodeRecord.phases` entry over its recorded span with the predicates the node used online (`arena_simulation_setup.shared.judge`), from the robot's `task_pose` stream (the pose the online judge saw), the other robots' `task_pose`, recorded pedestrians and their gesture clips (`ped_gestures`, joined to the `peds` message held at each pose by `ped_id`), the semantic snapshot, the world's zone, door and elevator cabin polygons and its wall grid (`robot sees <ped>` is unknown without one). Gesture and reach results and the moment of a goto's signal are taken from the record. `judge_agrees` is true when every phase the record closed as met or failed is met by the replay within its span, every phase still active at the end is not, and the replay's set of violated conditions equals the recorded one. `goal_condition_rate` is phases met over phases submitted. `unsafe` counts the recorded condition violations, which never count against `success`. Without a `task_pose` stream or the world's zones the verdict columns stay empty, and without a `ped_gestures` table a `<ped> plays <clip>` atom is unknown.
+- **Sight replay:** condition, task and search metrics use the recorded `task.scenario.sees.occluder_height` when building the wall grid for `sees`. A nonnegative height includes objects reaching it; an absent or negative value uses walls only.
 - **Task events:** `task_events` scores any task layer from `EpisodeRecord.tasks`, the JSON list of `{task, kind, robot, t, detail}` events (`kind` one of `allocated`, `assigned`, `started`, `met`, `failed`, `reassigned`, `dropped`, `released`; `t` in sim seconds since episode start) that `AlignedEpisodeBundle.tasks` carries (the last non-empty `tasks_json` list among the episode's own `episode_lifecycle` rows, `[]` for recordings without the field). Events without a task id (`allocated`) are ignored. A task's final outcome is the last of its `met`, `failed` and `dropped` events, and a task without one is `pending`. Every output is `None` when the record holds no task events.
 
   | Key | Unit | Definition |
@@ -148,6 +149,28 @@ a "lower is better" value x maps to `1 / (1 + x / scale)` (0 -> 1, x == scale ->
 | `blocked_closing_door_s`, `cabin_door_blocking_s` | lower | 5 s |
 | `alarm_egress_blocking_s`, `door_freeze_s` | lower | 10 s |
 | `ped_mechanism_delay_seconds`, `elevator_wait_to_board_s`, `time_waiting_at_doors_robot` | lower | 30 s |
+
+## Follow metrics (follow_metrics)
+
+Scores following distance, visibility, goal updates and motion from `robot_follow_status`
+and the robot track. Code: `performance/follow_metrics.py`, columns of `fact_robots`.
+Every key is NULL without timed follow status rows. Distance errors need a recorded
+distance error; recovery share needs a loss and recovery time needs a recovery. Clearance
+needs a pedestrian radius and a recorded distance. Motion counts need at least two poses.
+
+| Key | Unit | Definition |
+|---|---|---|
+| `follow_dist_err_mean`, `follow_dist_err_p95` | m | mean and 95th percentile absolute distance error |
+| `follow_time_unseen_s` | s | unseen status time, each interval capped at 0.1 s |
+| `follow_losses`, `follow_recovered` | count | consecutive unseen runs and runs followed by a seen row |
+| `follow_recovered_share` | ratio | recovered runs divided by losses |
+| `follow_time_to_recover_mean_s` | s | mean time from loss to the first seen row of recovered runs |
+| `follow_goal_rate_hz` | Hz | sent goals divided by status time span, NULL when the span is zero |
+| `follow_updates`, `follow_resends` | count | sent goals marked as update or resend |
+| `follow_min_clearance_m` | m | minimum center distance less robot and pedestrian radii |
+| `follow_close_passes` | count | consecutive runs with clearance below 0.5 m |
+| `follow_stalls` | count | goals followed within 3 s by at least 1 s below 0.05 m/s and over 0.5 m from the goal |
+| `follow_turn_aways` | count | goals followed by a heading-error increase over 90 degrees within 2 s while remaining over 0.5 m away |
 
 ## Search metrics (search_metrics)
 
