@@ -1,0 +1,100 @@
+# Follow benchmark: every follow scenario, seeds 0-4. Pedestrians ignore the robot so it cannot push its target along.
+name: follow_benchmark
+launch:
+  sim: flatsim
+  headless: true
+  lockstep: true
+  lockstep.paused: false
+  human.robots.visible: 'false'
+stages:
+- name: follow_walk_08
+  map: map_empty
+  robot: jackal
+  tm_robots: scenario
+  tm_obstacles: scenario
+  episodes: 5
+  seed: 0
+  timeout: 150s
+  config:
+    scenario:
+      file: follow_walk_08
+      sees:
+        occluder_height: 1.5
+- name: follow_walk_12
+  map: map_empty
+  robot: jackal
+  tm_robots: scenario
+  tm_obstacles: scenario
+  episodes: 5
+  seed: 0
+  timeout: 150s
+  config:
+    scenario:
+      file: follow_walk_12
+      sees:
+        occluder_height: 1.5
+- name: follow_walk_16
+  map: map_empty
+  robot: jackal
+  tm_robots: scenario
+  tm_obstacles: scenario
+  episodes: 5
+  seed: 0
+  timeout: 150s
+  config:
+    scenario:
+      file: follow_walk_16
+      sees:
+        occluder_height: 1.5
+- name: follow_stop_go
+  map: map_empty
+  robot: jackal
+  tm_robots: scenario
+  tm_obstacles: scenario
+  episodes: 5
+  seed: 0
+  timeout: 150s
+  config:
+    scenario:
+      file: follow_stop_go
+      sees:
+        occluder_height: 1.5
+- name: follow_sbend
+  map: sbend_corridor
+  robot: jackal
+  tm_robots: scenario
+  tm_obstacles: scenario
+  episodes: 5
+  seed: 0
+  timeout: 150s
+  config:
+    scenario:
+      file: follow_sbend
+      sees:
+        occluder_height: 1.5
+- name: follow_doorway
+  map: mechanisms_doorway
+  robot: jackal
+  tm_robots: scenario
+  tm_obstacles: scenario
+  episodes: 5
+  seed: 0
+  timeout: 150s
+  config:
+    scenario:
+      file: follow_doorway
+      sees:
+        occluder_height: 1.5
+- name: follow_crowd
+  map: airport
+  robot: jackal
+  tm_robots: scenario
+  tm_obstacles: scenario
+  episodes: 5
+  seed: 0
+  timeout: 150s
+  config:
+    scenario:
+      file: follow_crowd
+      sees:
+        occluder_height: 1.5

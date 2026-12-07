@@ -1,0 +1,22 @@
+# Follow benchmark, airport crowd only (noisy-observation contests), seeds 0-4. Pedestrians ignore the robot.
+name: follow_crowd
+launch:
+  sim: flatsim
+  headless: true
+  lockstep: true
+  lockstep.paused: false
+  human.robots.visible: 'false'
+stages:
+- name: follow_crowd
+  map: airport
+  robot: jackal
+  tm_robots: scenario
+  tm_obstacles: scenario
+  episodes: 5
+  seed: 0
+  timeout: 150s
+  config:
+    scenario:
+      file: follow_crowd
+      sees:
+        occluder_height: 1.5

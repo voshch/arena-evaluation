@@ -1,0 +1,32 @@
+# 0.3 m AR(1) position noise and 0.5 s observation delay, behind rule, recovery on.
+# meshnav (cancel/resend) uses a 0.5 s minimum update period to stay under 2 goals/s.
+- name: nav2_rpp_behind
+  mobile:
+    driver: nav2
+    inter_planner: follow_point
+    params_overlay: follow_dynamic_rpp
+  task.episode.follow.goal_rule: behind
+  task.episode.follow.observation.noise: '0.3'
+  task.episode.follow.observation.delay: '0.5'
+- name: nav2_mppi_behind
+  mobile:
+    driver: nav2
+    inter_planner: follow_point
+    params_overlay: follow_dynamic
+    local_planner: mppi
+  task.episode.follow.goal_rule: behind
+  task.episode.follow.observation.noise: '0.3'
+  task.episode.follow.observation.delay: '0.5'
+- name: drlvo_behind
+  mobile:
+    driver: drl
+    planner: drlvo
+  task.episode.follow.goal_rule: behind
+  task.episode.follow.observation.noise: '0.3'
+  task.episode.follow.observation.delay: '0.5'
+- name: meshnav_behind
+  mobile: meshnav
+  task.episode.follow.update.period: '0.5'
+  task.episode.follow.goal_rule: behind
+  task.episode.follow.observation.noise: '0.3'
+  task.episode.follow.observation.delay: '0.5'

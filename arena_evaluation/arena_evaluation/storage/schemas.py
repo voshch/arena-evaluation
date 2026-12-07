@@ -219,6 +219,7 @@ class TopicBundle:
     robot_characterization_phase: pl.DataFrame | pl.LazyFrame | None = None
     robot_characterization_schedule: pl.DataFrame | pl.LazyFrame | None = None
     robot_hearing_search_state: pl.DataFrame | pl.LazyFrame | None = None
+    robot_follow_status: pl.DataFrame | pl.LazyFrame | None = None
     robot_initialpose: pl.DataFrame | pl.LazyFrame | None = None
     robot_task_pose: pl.DataFrame | pl.LazyFrame | None = None
     robot_goal_pose: pl.DataFrame | pl.LazyFrame | None = None

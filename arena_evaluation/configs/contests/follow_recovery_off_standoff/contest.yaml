@@ -1,0 +1,28 @@
+# Recovery off, standoff rule: the robot holds its last goal under the same lost_after budget.
+# meshnav (cancel/resend) uses a 0.5 s minimum update period to stay under 2 goals/s.
+- name: nav2_rpp_standoff
+  mobile:
+    driver: nav2
+    inter_planner: follow_point
+    params_overlay: follow_dynamic_rpp
+  task.episode.follow.goal_rule: standoff
+  task.episode.follow.recovery: 'false'
+- name: nav2_mppi_standoff
+  mobile:
+    driver: nav2
+    inter_planner: follow_point
+    params_overlay: follow_dynamic
+    local_planner: mppi
+  task.episode.follow.goal_rule: standoff
+  task.episode.follow.recovery: 'false'
+- name: drlvo_standoff
+  mobile:
+    driver: drl
+    planner: drlvo
+  task.episode.follow.goal_rule: standoff
+  task.episode.follow.recovery: 'false'
+- name: meshnav_standoff
+  mobile: meshnav
+  task.episode.follow.update.period: '0.5'
+  task.episode.follow.goal_rule: standoff
+  task.episode.follow.recovery: 'false'
