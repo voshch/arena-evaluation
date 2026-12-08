@@ -215,6 +215,44 @@ def _parse_parts(name: str, obj: object) -> dict[str, str]:
     return {str(k): str(v) for k, v in obj.items()}
 
 
+def _override_items(path: str, value: object) -> dict[str, str]:
+    """The `<path>=<value>` robot bracket items of one cap override, a plain mapping split into one item per leaf."""
+    from arena_robots.inline import format_inline_override, is_affine, is_append, is_delete
+
+    if isinstance(value, dict) and not (is_affine(value) or is_append(value) or is_delete(value)):
+        return {item: leaf for key, inner in value.items() for item, leaf in _override_items(f"{path}.{key}", inner).items()}
+    return {path: value if isinstance(value, str) else format_inline_override(value)}
+
+
+def _contestant(name: str, args: dict[str, typing.Any], parts: dict[str, str]) -> Contestant:
+    """The contestant whose mobile cap fields, nested under `mobile` or flat as `mobile.<field>`, ride on its robot as cap overrides instead of launch args."""
+    from arena_robots.caps import MobileSpec, typed_fields
+
+    fields = typed_fields(MobileSpec)
+    kept: dict[str, typing.Any] = {}
+    overrides: dict[str, str] = {}
+    for key, value in args.items():
+        head, _, path = key.partition(".")
+        if head != "mobile":
+            kept[key] = value
+        elif path:
+            if path.partition(".")[0] in fields:
+                overrides.update(_override_items(key, value))
+            else:
+                kept[key] = value
+        elif isinstance(value, dict):
+            kept[key] = {k: v for k, v in value.items() if k not in fields}
+            for k, v in value.items():
+                if k in fields:
+                    overrides.update(_override_items(f"mobile.{k}", v))
+        else:
+            kept[key] = value
+    clash = sorted(set(overrides) & set(parts))
+    if clash:
+        raise ValueError(f"contestant {name!r}: {clash} set both in parts and as mobile cap fields")
+    return Contestant(name=name, args=kept, parts={**parts, **overrides})
+
+
 @attrs.frozen
 class Contestant:
     name: str
@@ -256,13 +294,7 @@ class Contest:
                 raise ValueError(f"contestant in list-form requires 'name': {item!r}")
             entry_name = item["name"]
             args = {k: v for k, v in item.items() if k not in ("name", "parts")}
-            contestants.append(
-                Contestant(
-                    name=entry_name,
-                    args=args,
-                    parts=_parse_parts(entry_name, item.get("parts")),
-                )
-            )
+            contestants.append(_contestant(entry_name, args, _parse_parts(entry_name, item.get("parts"))))
         cls._reject_duplicate_names(contestants)
         return cls(name=name, description=None, contestants=contestants)
 
@@ -318,7 +350,7 @@ class Contest:
             else:
                 derived = "single"
             entry_name = f"{prefix}-{derived}" if prefix else derived
-            contestants.append(Contestant(name=entry_name, args=args, parts=robot_parts))
+            contestants.append(_contestant(entry_name, args, robot_parts))
 
         cls._reject_duplicate_names(contestants)
         return cls(name=name, description=description, contestants=contestants)

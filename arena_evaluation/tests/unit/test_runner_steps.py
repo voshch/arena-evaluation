@@ -236,3 +236,53 @@ def _manifest(config_hash: str) -> Manifest:
         contest=[],
         steps=[],
     )
+
+
+SCANLOOP_CAP = {"linear": "*0.25", "angular": "*0.375"}
+
+
+def _capped_instance(contest: Contest):
+    from arena_robots.request import InstanceRequest
+    from arena_robots.Robot import RobotIdentifier
+    from arena_robots.SetupFile import Config
+    from arena_runtime.env.robot_manager.robots_manager import desugar_robot_entry
+
+    step = Step(contestant=contest.contestants[0], stage=_stage())
+    args = build_launch_args(step, "gazebo")
+    (config,) = Config.parse(desugar_robot_entry(step.robot))
+    view = RobotIdentifier.parse(config.robot).resolve_sync()
+    return args, InstanceRequest.of(view, config).caps_of(view).mobile.velocity_limits
+
+
+def test_contest_velocity_limits_cap_the_stage_robot_instead_of_a_launch_arg():
+    pytest.importorskip("arena_robots")
+    contest = Contest.parse("c", [{"name": "rpp", "mobile": {"driver": "nav2", "local_planner": "regulated_pure_pursuit", "velocity_limits": SCANLOOP_CAP}}])
+
+    args, limits = _capped_instance(contest)
+
+    assert "robot:=jackal[mobile.velocity_limits.linear=*0.25,mobile.velocity_limits.angular=*0.375]" in args
+    assert "robot.mobile.local_planner:=regulated_pure_pursuit" in args
+    assert not any(a.startswith("robot.mobile.velocity_limits") for a in args)
+    assert (limits.linear.min, limits.linear.max) == (-0.5, 0.5)
+    assert (limits.angular.min, limits.angular.max) == (-1.5, 1.5)
+
+
+def test_flat_and_swept_contest_cap_fields_override_the_robot():
+    pytest.importorskip("arena_robots")
+    flat = Contest.parse("c", [{"name": "rpp", "mobile.local_planner": "regulated_pure_pursuit", "mobile.velocity_limits.linear": [-0.25, 0.75]}])
+    swept = Contest.parse("c", {"mobile": {"driver": "nav2", "local_planner": ["dwb", "regulated_pure_pursuit"], "velocity_limits": SCANLOOP_CAP}})
+
+    args, limits = _capped_instance(flat)
+
+    assert flat.contestants[0].args == {"mobile.local_planner": "regulated_pure_pursuit"}
+    assert "robot.mobile.local_planner:=regulated_pure_pursuit" in args
+    assert (limits.linear.min, limits.linear.max) == (-0.25, 0.75)
+    assert [c.parts for c in swept.contestants] == [{"mobile.velocity_limits.linear": "*0.25", "mobile.velocity_limits.angular": "*0.375"}] * 2
+    assert [c.args["mobile"] for c in swept.contestants] == [{"driver": "nav2", "local_planner": "dwb"}, {"driver": "nav2", "local_planner": "regulated_pure_pursuit"}]
+
+
+def test_contest_cap_field_set_twice_is_refused():
+    pytest.importorskip("arena_robots")
+
+    with pytest.raises(ValueError, match="set both in parts and as mobile cap fields"):
+        Contest.parse("c", [{"name": "rpp", "parts": {"mobile.velocity_limits.linear": "*0.5"}, "mobile": {"velocity_limits": SCANLOOP_CAP}}])

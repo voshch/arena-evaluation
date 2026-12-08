@@ -342,6 +342,28 @@ below spawns `jackal[camera=vln_rgbd]`. It is not forwarded as a launch arg. In 
     wording: route
 ```
 
+### Contestant cap fields
+
+A key of a contestant's `mobile` block that is a field of the robot's mobile cap
+(`velocity_limits`, `acceleration_limits`, `footprint_padding`, `inflation_radius`, `limits`
+and the other fields of `MobileSpec`) is not a launch arg. It becomes a per-instance cap
+override on the stage robot, one bracket item per leaf in the
+[override grammar](../../../arena_robots/arena_robots/config/setup/README.md#cap-overrides), merged like `parts`.
+The entry below spawns `jackal[mobile.velocity_limits.linear=*0.25,mobile.velocity_limits.angular=*0.375]`
+from `robot: jackal`, so nav2's controller, its velocity smoother and every adapter read the
+capped envelope. The flat form `mobile.velocity_limits.linear: '*0.25'` does the same. A key
+set both here and in `parts` is an error.
+
+```yaml
+- name: rpp-capped
+  mobile:
+    driver: nav2
+    local_planner: regulated_pure_pursuit
+    velocity_limits:
+      linear: '*0.25'
+      angular: '*0.375'
+```
+
 ### Contestant args
 
 Contestant `args` keys are forwarded verbatim as launch args to the env on
