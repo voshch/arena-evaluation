@@ -27,7 +27,7 @@ class TopicDefinition:
 def get_topics(namespace: str, parent_namespace: str = "") -> dict[str, TopicDefinition]:
     """Return the dictionary of topics to subscribe to."""
     from arena_humansim_msgs.msg import AgentFrame, AgentMeta, InteractionFrame
-    from arena_people_msgs.msg import Pedestrians
+    from arena_people_msgs.msg import PedestrianFrame
     from arena_robots_msgs.msg import Acoustics, CollisionEvents, Energy, Power
     from arena_runtime_msgs.msg import EpisodeRecord, RobotFleet, SemanticSnapshot
     from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped, Twist
@@ -68,7 +68,7 @@ def get_topics(namespace: str, parent_namespace: str = "") -> dict[str, TopicDef
         "tf": TopicDefinition("/tf", TFMessage, throttled=True),
         "tf_static": TopicDefinition("/tf_static", TFMessage, throttled=False, qos_transient_local=True),
         "tf_humans": TopicDefinition(f"{env_ns}/humans/tf", TFMessage, throttled=True),
-        "peds": TopicDefinition(f"{env_ns}/arena_peds", Pedestrians, throttled=True),
+        "peds": TopicDefinition(f"{env_ns}/arena_peds", PedestrianFrame, throttled=True),
         "agent_states": TopicDefinition(f"{p_ns}/agent_states", AgentFrame, throttled=True),
         "agent_meta": TopicDefinition(f"{p_ns}/agent_meta", AgentMeta, throttled=False, qos_transient_local=True),
         "interactions": TopicDefinition(

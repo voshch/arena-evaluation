@@ -60,7 +60,7 @@ def _write(path: pathlib.Path, messages: list[tuple[str, object, int]]) -> pathl
     return next(path.glob("*.mcap"))
 
 
-def _peds(x_a: float) -> Pedestrians:
+def _roster(x_a: float) -> Pedestrians:
     a = Pedestrian(name="hugger_1", id=1, animation_state=0, interaction_id=4, interaction_type=10)
     a.pose.position.x = x_a
     a.gestures = [Gesture(slot="body", clip="hug", render_pose_override=True)]
@@ -144,8 +144,16 @@ def _table(out: pathlib.Path, name: str) -> pl.DataFrame:
     return pl.read_parquet(out / f"{name}.parquet").sort("t_ns", maintain_order=True)
 
 
-@pytest.fixture()
-def topics(tmp_path: pathlib.Path) -> pathlib.Path:
+@pytest.fixture(params=["pedestrians", "frame"])
+def topics(tmp_path: pathlib.Path, request: pytest.FixtureRequest) -> pathlib.Path:
+    def _peds(x_a: float) -> object:
+        peds = _roster(x_a)
+        if request.param == "pedestrians":
+            return peds
+        import arena_runtime.humans.wire as wire
+
+        return wire.pedestrian_frame(peds.pedestrians, peds.header)
+
     mcap = _write(
         tmp_path / "bag",
         [
@@ -171,7 +179,7 @@ def test_a_robots_bundle_carries_the_environments_state_tables(
             (f"{NS}/jackal/odom", _odometry(), 1 * SEC),
             (f"{NS}/arena_env_node/interactions", _interactions(1, [1]), 1 * SEC),
             (f"{NS}/animation_states", _animation(), 1 * SEC),
-            (f"{NS}/arena_peds", _peds(8.0), 1 * SEC),
+            (f"{NS}/arena_peds", _roster(8.0), 1 * SEC),
         ],
     )
     bundles = MCAPReader(mcap).read(tmp_path / "topics")

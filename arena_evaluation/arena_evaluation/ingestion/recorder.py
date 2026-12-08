@@ -131,29 +131,24 @@ def _state_types() -> dict[str, tuple[type, str, bool]]:
     """ros type name -> (msg class, topic basename, latched) of the state topics discovery subscribes in this env."""
     types: dict[str, tuple[type, str, bool]] = {}
     try:
-        from arena_humansim_msgs.msg import AgentStates, InteractionFrame
+        from arena_humansim_msgs.msg import InteractionFrame
 
         types["arena_humansim_msgs/msg/InteractionFrame"] = (
             InteractionFrame,
             "interactions",
             True,
         )
-        types["arena_humansim_msgs/msg/AgentStates"] = (
-            AgentStates,
-            "agent_states",
-            False,
-        )
     except ImportError:
         pass
     try:
-        from arena_people_msgs.msg import AnimationStates, Pedestrians
+        from arena_people_msgs.msg import AnimationStates, PedestrianFrame
 
         types["arena_people_msgs/msg/AnimationStates"] = (
             AnimationStates,
             "animation_states",
             False,
         )
-        types["arena_people_msgs/msg/Pedestrians"] = (Pedestrians, "arena_peds", False)
+        types["arena_people_msgs/msg/PedestrianFrame"] = (PedestrianFrame, "arena_peds", False)
     except ImportError:
         pass
     return types
@@ -511,7 +506,7 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
                 isinstance(msg_type, type)
                 and msg_type.__name__
                 in (
-                    "Pedestrians",
+                    "PedestrianFrame",
                     "AgentFrame",
                     "AgentMeta",
                     "InteractionFrame",
@@ -662,6 +657,7 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
                     topic_name,
                     self._create_unthrottled_callback(topic_name),
                     self.latched_qos,
+                    raw=True,
                 )
             else:
                 sub = self.create_subscription(
@@ -669,6 +665,7 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
                     topic_name,
                     self._create_throttled_callback(topic_name),
                     self.qos,
+                    raw=True,
                 )
             self.subs.append(sub)
             self._log_info(f"Discovered state topic: {topic_name} [{type_name}]{' latched' if latched else ''}")

@@ -96,7 +96,7 @@ def _drive_reset(clock: str) -> None:
     import rclpy
     import rclpy.executors
     from arena_evaluation_msgs.srv import RecordEpisode
-    from arena_people_msgs.msg import Pedestrian, Pedestrians
+    from arena_people_msgs.msg import PedestrianFrame
     from rclpy.qos import DurabilityPolicy, QoSProfile
     from rosgraph_msgs.msg import Clock
     from arena_runtime_msgs.msg import EpisodeRecord
@@ -123,7 +123,7 @@ def _drive_reset(clock: str) -> None:
         clock.publish(message)
 
     def roster(name: str) -> None:
-        peds.publish(Pedestrians(pedestrians=[Pedestrian(name=name)]))
+        peds.publish(PedestrianFrame(name=[name]))
         time.sleep(1.0 / ROSTER_HZ)
 
     client = node.create_client(RecordEpisode, f"{RESET_NAMESPACE}/start_episode")
@@ -134,7 +134,7 @@ def _drive_reset(clock: str) -> None:
         QoSProfile(depth=20, durability=DurabilityPolicy.TRANSIENT_LOCAL),
     )
     clock = node.create_publisher(Clock, "/clock", 10)
-    peds = node.create_publisher(Pedestrians, f"{RESET_NAMESPACE.rsplit('/', 1)[0]}/arena_peds", 10)
+    peds = node.create_publisher(PedestrianFrame, f"{RESET_NAMESPACE.rsplit('/', 1)[0]}/arena_peds", 10)
 
     record(1, EpisodeRecord.RUNNING)
     record(1, EpisodeRecord.FAILED)
@@ -343,7 +343,7 @@ def test_recorder_keeps_up_with_a_fast_clock_and_finalizes_on_sigterm(
 
 @pytest.mark.parametrize("clock", ["frozen", "silent"])
 def test_recorder_opens_one_episode_when_the_reset_is_over(tmp_path: pathlib.Path, clock: str) -> None:
-    from arena_people_msgs.msg import Pedestrians
+    from arena_people_msgs.msg import PedestrianFrame
     from arena_runtime_msgs.msg import EpisodeRecord
 
     driver = subprocess.Popen(
@@ -382,11 +382,11 @@ def test_recorder_opens_one_episode_when_the_reset_is_over(tmp_path: pathlib.Pat
     assert metadata["outcome_state"] == 2
     mcap = episodes / "episode_000" / "episode_000.mcap"
     batches = [
-        [ped.name for ped in msg.pedestrians]
+        list(msg.name)
         for msg in _messages(
             mcap,
             f"{RESET_NAMESPACE.rsplit('/', 1)[0]}/arena_peds".strip("/"),
-            Pedestrians,
+            PedestrianFrame,
         )
     ]
     assert len(batches) >= 1, output

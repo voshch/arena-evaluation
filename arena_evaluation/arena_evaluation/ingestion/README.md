@@ -127,7 +127,7 @@ the held messages of non-latched topics predate it and are dropped.
 | `/{ns}/collision_events` | `arena_robots_msgs/CollisionEvents` | unthrottled |
 | `/{parent_ns}/goal_pose` | `geometry_msgs/PoseStamped` | unthrottled |
 | `/{parent_ns}/initialpose` | `geometry_msgs/PoseWithCovarianceStamped` | unthrottled, one env subscription |
-| `/{parent_ns}/arena_peds` | `arena_people_msgs/Pedestrians` | 20 Hz |
+| `/{parent_ns}/arena_peds` | `arena_people_msgs/PedestrianFrame` | 20 Hz |
 | `/{parent_ns}/interactions` | `arena_humansim_msgs/InteractionFrame` | latched |
 | `/{parent_ns}/state/episode` | `arena_runtime_msgs/EpisodeRecord` | unthrottled |
 | `/{parent_ns}/state/robots` | `arena_runtime_msgs/RobotFleet` | latched |

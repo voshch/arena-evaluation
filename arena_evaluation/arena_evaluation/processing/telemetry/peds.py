@@ -22,7 +22,7 @@ from arena_evaluation.processing.telemetry.writer import TableSink
 if TYPE_CHECKING:
     from arena_humansim_msgs.msg import AgentFrame, AgentStates
     from arena_humansim_msgs.msg import AgentMeta as RosAgentMeta
-    from arena_people_msgs.msg import Pedestrians
+    from arena_people_msgs.msg import PedestrianFrame, Pedestrians
 
 HUMAN_KIND = 0
 # The crowd engine reports "no interaction" as these values; the recorded row carries NULL instead.
@@ -32,6 +32,7 @@ ARENA_TABLE = "pedestrian_arena_peds"
 ENGINE_TABLE = "pedestrian_agent_states"
 GESTURE_TABLE = "pedestrian_gestures"
 PEDESTRIANS_SCHEMA = "arena_people_msgs/msg/Pedestrians"
+PEDESTRIAN_FRAME_SCHEMA = "arena_people_msgs/msg/PedestrianFrame"
 AGENT_FRAME_SCHEMA = "arena_humansim_msgs/msg/AgentFrame"
 AGENT_STATES_SCHEMA = "arena_humansim_msgs/msg/AgentStates"
 
@@ -138,7 +139,7 @@ class PedestrianRecorder:
             raise ValueError("PedestrianRecorder.record_meta requires an envelope with a RobotRef")
         self._meta[envelope.ref.env_id] = meta
 
-    def record_frame(self, table: str, envelope: Envelope[Pedestrians | AgentFrame | AgentStates]) -> None:
+    def record_frame(self, table: str, envelope: Envelope[Pedestrians | PedestrianFrame | AgentFrame | AgentStates]) -> None:
         if envelope.ref is None:
             raise ValueError("PedestrianRecorder.record_frame requires an envelope with a RobotRef")
         env_id = envelope.ref.env_id
@@ -224,10 +225,12 @@ def agent_meta_without_robot_fields(meta: RosAgentMeta, *, has_agent_type: bool 
     )
 
 
-def _agents(envelope: Envelope[Pedestrians | AgentFrame | AgentStates], meta: AgentMeta) -> list[_Agent]:
+def _agents(envelope: Envelope[Pedestrians | PedestrianFrame | AgentFrame | AgentStates], meta: AgentMeta) -> list[_Agent]:
     schema = envelope.schema.name
     if schema == PEDESTRIANS_SCHEMA:
         columns = _pedestrians_columns(cast("Envelope[Pedestrians]", envelope))
+    elif schema == PEDESTRIAN_FRAME_SCHEMA:
+        columns = _pedestrian_frame_columns(cast("Envelope[PedestrianFrame]", envelope))
     elif schema == AGENT_FRAME_SCHEMA:
         columns = _agent_frame_columns(cast("Envelope[AgentFrame]", envelope), meta)
     elif schema == AGENT_STATES_SCHEMA:
@@ -260,6 +263,39 @@ def _pedestrians_columns(envelope: Envelope[Pedestrians]) -> dict[str, list[Any]
         "interaction_type": ([int(ped.interaction_type) for ped in peds] if fields.carries("interaction_type") else nulls),
         "gait_phase": ([_nonzero(float(ped.gait_phase)) for ped in peds] if fields.carries("gait_phase") else nulls),
         "gait_cadence": ([_nonzero(float(ped.gait_cadence)) for ped in peds] if fields.carries("gait_cadence") else nulls),
+        "crowd": nulls,
+    }
+
+
+def _pedestrian_frame_columns(envelope: Envelope[PedestrianFrame]) -> dict[str, list[Any]]:
+    frame = envelope.body
+    ids = np.asarray(frame.id, dtype=np.int64)
+    position = np.asarray(frame.position, dtype=np.float64).reshape(-1, 3)
+    orientation = np.asarray(frame.orientation, dtype=np.float64).reshape(-1, 4)
+    linear = np.asarray(frame.linear, dtype=np.float64).reshape(-1, 3)
+    qx, qy, qz, qw = orientation.T
+    yaw = np.arctan2(2 * (qw * qz + qx * qy), 1 - 2 * (qy * qy + qz * qz))
+    names = list(frame.name)
+    nulls: list[Any] = [None] * len(ids)
+    return {
+        "number": ids.tolist(),
+        "name": [name or str(number) for name, number in zip(names, ids.tolist(), strict=True)],
+        "x": position[:, 0].tolist(),
+        "y": position[:, 1].tolist(),
+        "z": position[:, 2].tolist(),
+        "yaw": yaw.tolist(),
+        "vx": linear[:, 0].tolist(),
+        "vy": linear[:, 1].tolist(),
+        "vz": linear[:, 2].tolist(),
+        "radius_m": nulls,
+        "desired_speed": nulls,
+        "policy": nulls,
+        "agent_type": [_text_or_none(agent_type) for agent_type in frame.agent_type],
+        "animation_state": _uint8(frame.animation_state).tolist(),
+        "interaction_id": np.asarray(frame.interaction_id, dtype=np.int64).tolist(),
+        "interaction_type": _uint8(frame.interaction_type).tolist(),
+        "gait_phase": [_nonzero(phase) for phase in np.asarray(frame.gait_phase, dtype=np.float32).astype(np.float64).tolist()],
+        "gait_cadence": [_nonzero(cadence) for cadence in np.asarray(frame.gait_cadence, dtype=np.float32).astype(np.float64).tolist()],
         "crowd": nulls,
     }
 
@@ -321,6 +357,8 @@ def _agent_states_columns(envelope: Envelope[AgentStates], meta: AgentMeta) -> d
 
 
 def _gesture_rows(envelope: Envelope) -> list[dict[str, Any]]:
+    if envelope.schema.name == PEDESTRIAN_FRAME_SCHEMA:
+        return _frame_gesture_rows(cast("Envelope[PedestrianFrame]", envelope))
     if envelope.schema.name != PEDESTRIANS_SCHEMA:
         return []
     fields = legacy_schemas.pedestrian_fields(envelope.schema)
@@ -341,6 +379,28 @@ def _gesture_rows(envelope: Envelope) -> list[dict[str, Any]]:
         )
         for ped in peds
         for gesture in ped.gestures
+    ]
+
+
+def _frame_gesture_rows(envelope: Envelope[PedestrianFrame]) -> list[dict[str, Any]]:
+    frame = envelope.body
+    ids = np.asarray(frame.id, dtype=np.int64)
+    owners = ids[np.asarray(frame.gesture_ped, dtype=np.int64)].tolist()
+    at = np.asarray(frame.gesture_at, dtype=np.float64).reshape(-1, 3).tolist()
+    overrides = list(frame.gesture_render_pose_override)
+    return [
+        env_row(
+            envelope,
+            ped_id=pedestrian_id(owner),
+            slot=str(slot),
+            clip=str(clip),
+            hand=str(hand),
+            at_x=at_x,
+            at_y=at_y,
+            at_z=at_z,
+            render_pose_override=bool(override),
+        )
+        for owner, slot, clip, hand, (at_x, at_y, at_z), override in zip(owners, frame.gesture_slot, frame.gesture_clip, frame.gesture_hand, at, overrides, strict=True)
     ]
 
 
