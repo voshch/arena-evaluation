@@ -50,6 +50,9 @@ An episode opens on the first `RUNNING` `EpisodeRecord` of an episode id or on a
 subscribes to `state/episode` volatile, so the records the task generator keeps for late joiners,
 episodes that are already over, never reach it. A STOP call
 closes the episode and moves its MCAP to `episode_XXX/episode_XXX.mcap`.
+The recorder offers `start_episode` only once the env's `state/robots` fleet has reached it, and the
+benchmark runner waits for that service before it runs an episode, so every episode it records starts
+with the fleet and the robot topics subscribed.
 
 Every `EpisodeRecord` of the current episode rewrites `integrity` in `episode_XXX.yaml`, the
 list of reasons the episode is compromised, empty when it is intact. Reasons accrue during the

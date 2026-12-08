@@ -5,10 +5,14 @@ import signal
 import subprocess
 import sys
 import time
+import typing
 
 import domain_coordinator
 import pytest
 import yaml
+
+if typing.TYPE_CHECKING:
+    from rclpy.node import Node
 
 NAMESPACE = "/recorder_process_test/env"
 RESET_NAMESPACE = "/recorder_reset_test/env"
@@ -30,6 +34,14 @@ def _private_ros_domain(monkeypatch: pytest.MonkeyPatch) -> collections.abc.Iter
         yield
 
 
+def _latch_fleet(node: "Node", namespace: str) -> None:
+    """Latch an empty robot fleet on the env's state/robots, as every env node does."""
+    from arena_runtime_msgs.msg import RobotFleet
+    from rclpy.qos import DurabilityPolicy, QoSProfile
+
+    node.create_publisher(RobotFleet, f"{namespace}/state/robots", QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)).publish(RobotFleet())
+
+
 def _drive() -> None:
     """Start an episode, publish TICKS clock messages at RATE_HZ, stop the episode."""
     import rclpy
@@ -49,6 +61,7 @@ def _drive() -> None:
         assert response is not None and response.success, response
 
     client = node.create_client(RecordEpisode, f"{NAMESPACE}/start_episode")
+    _latch_fleet(node, NAMESPACE)
     assert client.wait_for_service(timeout_sec=30.0)
     publisher = node.create_publisher(Clock, "/clock", 10)
     deadline = time.monotonic() + 10.0
@@ -114,6 +127,7 @@ def _drive_reset(clock: str) -> None:
         time.sleep(1.0 / ROSTER_HZ)
 
     client = node.create_client(RecordEpisode, f"{RESET_NAMESPACE}/start_episode")
+    _latch_fleet(node, RESET_NAMESPACE)
     records = node.create_publisher(
         EpisodeRecord,
         f"{RESET_NAMESPACE}/state/episode",
@@ -209,6 +223,7 @@ def _drive_missed() -> None:
         clock.publish(message)
 
     client = node.create_client(RecordEpisode, f"{MISSED_NAMESPACE}/start_episode")
+    _latch_fleet(node, MISSED_NAMESPACE)
     records = node.create_publisher(
         EpisodeRecord,
         f"{MISSED_NAMESPACE}/state/episode",

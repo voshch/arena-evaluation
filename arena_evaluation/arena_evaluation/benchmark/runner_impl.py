@@ -1185,8 +1185,11 @@ class _RunnerExecMixin(_RunnerExecHost):
         )
         recorder = self.create_client_wrapper(RecordEpisode, f"{env_ns_root}/start_episode")
         self._recorder_clients[env_id] = recorder
+        ready = False
         with contextlib.suppress(Exception):
-            await recorder.ensure(timeout_sec=5.0)
+            ready = await recorder.ensure(timeout_sec=5.0)
+        if not ready:
+            _log.warning(f"[env {env_id}] recorder has not received the env's robot fleet after 5 s, its episodes may miss the robot descriptor and topics")
         return process
 
     async def _stop_recorder(self, process: asyncio.subprocess.Process | None) -> None:
