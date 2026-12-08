@@ -62,3 +62,16 @@ def test_a_run_without_snapshots_keeps_following_the_conventional_frames(tmp_pat
     tracks = MCAPReader(run).read(tmp_path / "out")["env_0_rover"].robot_tracks.collect()
 
     assert tracks.filter(pl.col("pose_source") == "tf_gt").select("x", "y").rows() == [(3.0, 4.0)]
+
+
+def test_a_ground_truth_frame_naming_no_environment_is_skipped(tmp_path: pathlib.Path):
+    run = tmp_path / "run"
+    run.mkdir()
+    odom = {"header": _header(), "pose": {"pose": {"position": {}, "orientation": {"w": 1.0}}}, "twist": {"twist": {}}}
+    tf = {"transforms": [_transform("map", "1/base_link", 9.0, 9.0), _transform("map", "env_0/rover/base_link", 3.0, 4.0)]}
+    _write_bag(run / "run.mcap", [("/env_0/rover/odom", ODOMETRY, odom, 0), ("/tf", TF_MESSAGE, tf, SEC)])
+
+    bundles = MCAPReader(run).read(tmp_path / "out")
+
+    assert list(bundles) == ["env_0_rover"]
+    assert bundles["env_0_rover"].robot_tracks.collect().select("x", "y").rows() == [(3.0, 4.0)]

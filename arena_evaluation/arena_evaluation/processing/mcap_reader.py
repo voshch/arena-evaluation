@@ -281,7 +281,8 @@ def _transforms(ingest: _Ingest, topic: str, envelope: Envelope[TFMessage]) -> N
             continue
         child_env = env_id_in(child)
         if child_env is None:
-            raise ValueError(f"ground-truth frame {child!r} names no environment")
+            ingest._warn_skipped(f"{topic} {child}", "a ground-truth frame names no environment")
+            continue
         translation, rotation = (
             transform.transform.translation,
             transform.transform.rotation,
