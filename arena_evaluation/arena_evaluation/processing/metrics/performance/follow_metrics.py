@@ -3,11 +3,18 @@ from __future__ import annotations
 import math
 import typing
 
+import attrs
 import numpy as np
 import polars as pl
+from arena_simulation_setup.shared.judge import PhaseMonitor
+from arena_simulation_setup.shared.task import FollowPhase, TaskPhase
 
 from arena_evaluation.processing.metrics.base import BaseMetricCalculator, Direction
+from arena_evaluation.processing.metrics.common.context import EvalContext
+from arena_evaluation.processing.metrics.common.events import reconstruct_events
 from arena_evaluation.processing.metrics.common.rosters import strip_env
+from arena_evaluation.processing.metrics.ecological.condition_metrics import bare_robot_name
+from arena_evaluation.processing.metrics.performance.task_metrics import _active_phase_spans, _robot_events, _zones_for_world, replay_context
 from arena_evaluation.storage.registry import Metric, MetricScope, define_metric
 from arena_evaluation.storage.schemas import AlignedEpisodeBundle
 
@@ -22,24 +29,31 @@ TURN_AWAY_WINDOW_S: typing.Final[float] = 2.0
 TURN_AWAY_RAD: typing.Final[float] = math.pi / 2
 
 
+@attrs.define
+class _Ticks:
+    phase: FollowPhase
+    t: np.ndarray
+    distance: np.ndarray
+    seen: list[bool | None]
+    radius: float | None
+
+
 def _define(name: str, dtype: type[pl.DataType], unit: str, description: str) -> Metric:
     return define_metric(name, dtype, scopes=(MetricScope.ROBOT,), unit=unit, description=description, null_reason=True)
 
 
-FOLLOW_DIST_ERR_MEAN = _define("follow_dist_err_mean", pl.Float64, "m", "Mean of |distance - follow distance| over the follow status rows with a distance.")
-FOLLOW_DIST_ERR_P95 = _define("follow_dist_err_p95", pl.Float64, "m", "95th percentile (linear) of |distance - follow distance| over the follow status rows with a distance.")
-FOLLOW_TIME_UNSEEN_S = _define("follow_time_unseen_s", pl.Float64, "s", "Summed status time of the rows where the person was not seen, each step clipped to 0..0.1 s.")
-FOLLOW_LOSSES = _define("follow_losses", pl.Int64, "", "Number of maximal runs of consecutive not-seen follow status rows.")
-FOLLOW_RECOVERED = _define("follow_recovered", pl.Int64, "", "Number of not-seen runs that end in a seen row.")
+FOLLOW_DIST_ERR_MEAN = _define("follow_dist_err_mean", pl.Float64, "m", "Mean of |robot-person distance - phase follow distance| over the judged ticks of the follow phases where the person has a recorded position.")
+FOLLOW_DIST_ERR_P95 = _define("follow_dist_err_p95", pl.Float64, "m", "95th percentile (linear) of |robot-person distance - phase follow distance| over the judged ticks of the follow phases where the person has a recorded position.")
+FOLLOW_TIME_UNSEEN_S = _define("follow_time_unseen_s", pl.Float64, "s", "Summed judge-tick time of the follow-phase ticks where the shared judge does not see the person, each step clipped to 0..0.1 s.")
+FOLLOW_LOSSES = _define("follow_losses", pl.Int64, "", "Number of maximal runs of consecutive follow-phase ticks where the shared judge does not see the person.")
+FOLLOW_RECOVERED = _define("follow_recovered", pl.Int64, "", "Number of not-seen runs that end in a tick where the person is seen again.")
 FOLLOW_RECOVERED_SHARE = _define("follow_recovered_share", pl.Float64, "1", "follow_recovered over follow_losses, NULL without a loss.")
-FOLLOW_TIME_TO_RECOVER_MEAN_S = _define("follow_time_to_recover_mean_s", pl.Float64, "s", "Mean seconds from the first not-seen row of a recovered run to the first seen row after it.")
-FOLLOW_GOAL_RATE_HZ = _define("follow_goal_rate_hz", pl.Float64, "Hz", "Follow goals sent per status second.")
-FOLLOW_UPDATES = _define("follow_updates", pl.Int64, "", "Follow goals sent as an update of the running goal.")
-FOLLOW_RESENDS = _define("follow_resends", pl.Int64, "", "Follow goals sent as a resend of a new goal.")
+FOLLOW_TIME_TO_RECOVER_MEAN_S = _define("follow_time_to_recover_mean_s", pl.Float64, "s", "Mean seconds from the first not-seen tick of a recovered run to the first seen tick after it.")
+FOLLOW_GOAL_RATE_HZ = _define("follow_goal_rate_hz", pl.Float64, "Hz", "Recorded goal_pose messages inside the follow phases per follow-phase second, NULL without recorded goals.")
 FOLLOW_MIN_CLEARANCE_M = _define("follow_min_clearance_m", pl.Float64, "m", "Smallest robot-person distance minus the robot radius and the followed person's disc radius.")
-FOLLOW_CLOSE_PASSES = _define("follow_close_passes", pl.Int64, "", "Number of maximal runs of status rows with a clearance below 0.5 m.")
-FOLLOW_STALLS = _define("follow_stalls", pl.Int64, "", "Follow goals after which the robot stood still for 1 s, more than 0.5 m from the goal, within 3 s.")
-FOLLOW_TURN_AWAYS = _define("follow_turn_aways", pl.Int64, "", "Follow goals sent from more than 0.5 m away after which the robot, staying more than 0.5 m from the goal for 2 s, turned its heading error up by more than 90 degrees.")
+FOLLOW_CLOSE_PASSES = _define("follow_close_passes", pl.Int64, "", "Number of maximal runs of follow-phase ticks with a clearance below 0.5 m.")
+FOLLOW_STALLS = _define("follow_stalls", pl.Int64, "", "Recorded goals inside the follow phases after which the robot stood still for 1 s, more than 0.5 m from the goal, within 3 s.")
+FOLLOW_TURN_AWAYS = _define("follow_turn_aways", pl.Int64, "", "Recorded goals inside the follow phases, sent from more than 0.5 m away, after which the robot, staying more than 0.5 m from the goal for 2 s, turned its heading error up by more than 90 degrees.")
 
 
 def _runs(mask: np.ndarray) -> list[tuple[int, int]]:
@@ -62,13 +76,13 @@ def _wrap(angle: np.ndarray | float) -> np.ndarray | float:
 
 
 class FollowMetricsCalculator(BaseMetricCalculator):
-    """How well the robot followed its person, from the follow status rows and the robot track."""
+    """How well the robot followed its person, replayed with the shared judge over the follow phases and the recorded goals."""
 
     NAME = "follow_metrics"
     CATEGORY = "performance"
     REQUIRES_PEDSIM = False
     DEPENDS_ON = []
-    REQUIRED_TOPICS = ["robot_follow_status"]
+    REQUIRED_TOPICS = ["robot_task_pose"]
 
     OUTPUTS = (
         FOLLOW_DIST_ERR_MEAN,
@@ -79,8 +93,6 @@ class FollowMetricsCalculator(BaseMetricCalculator):
         FOLLOW_RECOVERED_SHARE,
         FOLLOW_TIME_TO_RECOVER_MEAN_S,
         FOLLOW_GOAL_RATE_HZ,
-        FOLLOW_UPDATES,
-        FOLLOW_RESENDS,
         FOLLOW_MIN_CLEARANCE_M,
         FOLLOW_CLOSE_PASSES,
         FOLLOW_STALLS,
@@ -103,65 +115,99 @@ class FollowMetricsCalculator(BaseMetricCalculator):
     def calculate(self, episode: AlignedEpisodeBundle, prior_results: dict[str, typing.Any]) -> dict[str, typing.Any]:
         del prior_results
         results: dict[str, typing.Any] = dict.fromkeys(self.output_keys())
-        status = self.native_topics(episode).get("robot_follow_status")
-        if status is None or status.height == 0:
+        spec = episode.phases
+        topics = self.native_topics(episode)
+        poses = topics.get("robot_task_pose")
+        if not spec or not spec.get("phases") or poses is None or poses.height == 0 or not {"t_ns", "pos_x", "pos_y", "yaw"} <= set(poses.columns):
             return results
-        rows = status.sort("t_ns").filter(pl.col("t").is_not_null())
-        if rows.height == 0:
+        phases = [TaskPhase.parse(p) for p in spec["phases"]]
+        follows = {index: phase for index, phase in enumerate(phases) if isinstance(phase, FollowPhase)}
+        if not follows:
             return results
-        t = rows["t"].to_numpy().astype(np.float64)
-        seen = rows["seen"].to_list()
-        results.update(self._distance(rows))
-        results.update(self._loss(t, seen))
-        results.update(self._goals(rows, t))
-        results.update(self._clearance(episode, rows))
-        results.update(self._motion(episode, rows))
+        events = reconstruct_events(episode.semantic_snapshot)
+        poses = poses.sort("t_ns")
+        t_ns = poses["t_ns"].to_numpy()
+        spans = _active_phase_spans(_robot_events(events, episode.robot_name or ""), int(t_ns[-1]) + 1)
+        zones = _zones_for_world(self.world) or []
+        ctx = replay_context(self, episode, events, poses, zones, bare_robot_name(episode.robot_name or ""))
+        ticks = [self._replay(phase, spans[index], ctx, t_ns, episode) for index, phase in follows.items() if index in spans]
+        ticks = [tick for tick in ticks if tick is not None]
+        if not ticks:
+            return results
+        results.update(self._distance(ticks))
+        results.update(self._loss(ticks))
+        results.update(self._clearance(ticks))
+        results.update(self._goals(topics.get("robot_goal_pose"), [spans[i] for i in follows if i in spans], episode))
         return results
 
+    def _replay(self, phase: FollowPhase, span: tuple[int, int], ctx: EvalContext, t_ns: np.ndarray, episode: AlignedEpisodeBundle) -> _Ticks | None:
+        lo = int(np.searchsorted(t_ns, span[0], side="left"))
+        hi = int(np.searchsorted(t_ns, span[1], side="right"))
+        if hi <= lo:
+            return None
+        monitor = PhaseMonitor(phase, "robot")
+        t: list[float] = []
+        distance: list[float] = []
+        seen: list[bool | None] = []
+        for i in range(lo, hi):
+            sample = ctx.sample(i)
+            if monitor.step(sample, ctx.polygons):
+                break
+            robot = sample.robots.get("robot")
+            ped = sample.peds.get(phase.target)
+            t.append(sample.t)
+            distance.append(math.nan if robot is None or ped is None else math.hypot(robot[0] - ped[0], robot[1] - ped[1]))
+            seen.append(monitor.seen)
+            if monitor.lost:
+                break
+        if not t:
+            return None
+        return _Ticks(phase, np.array(t), np.array(distance), seen, self._ped_radius(episode, phase.target))
+
     @staticmethod
-    def _distance(rows: pl.DataFrame) -> dict[str, typing.Any]:
-        error = np.abs(rows["distance_error"].drop_nulls().to_numpy().astype(np.float64))
+    def _distance(ticks: list[_Ticks]) -> dict[str, typing.Any]:
+        error = np.concatenate([np.abs(tick.distance - tick.phase.distance) for tick in ticks])
+        error = error[~np.isnan(error)]
         if len(error) == 0:
             return {}
         return {"follow_dist_err_mean": float(np.mean(error)), "follow_dist_err_p95": float(np.percentile(error, 95))}
 
     @staticmethod
-    def _loss(t: np.ndarray, seen: list[bool | None]) -> dict[str, typing.Any]:
-        unseen = np.array([flag is False for flag in seen])
-        dt = np.zeros(len(t))
-        dt[:-1] = np.clip(np.diff(t), 0.0, MAX_DT_S)
-        runs = _runs(unseen)
-        recoveries = [t[last + 1] - t[first] for first, last in runs if last + 1 < len(t) and seen[last + 1] is True]
+    def _loss(ticks: list[_Ticks]) -> dict[str, typing.Any]:
+        unseen_time = 0.0
+        losses = 0
+        recoveries: list[float] = []
+        for tick in ticks:
+            unseen = np.array([flag is False for flag in tick.seen])
+            dt = np.zeros(len(tick.t))
+            dt[:-1] = np.clip(np.diff(tick.t), 0.0, MAX_DT_S)
+            unseen_time += float(np.sum(dt[unseen]))
+            runs = _runs(unseen)
+            losses += len(runs)
+            recoveries.extend(tick.t[last + 1] - tick.t[first] for first, last in runs if last + 1 < len(tick.t) and tick.seen[last + 1] is True)
         return {
-            "follow_time_unseen_s": float(np.sum(dt[unseen])),
-            "follow_losses": len(runs),
+            "follow_time_unseen_s": unseen_time,
+            "follow_losses": losses,
             "follow_recovered": len(recoveries),
-            "follow_recovered_share": len(recoveries) / len(runs) if runs else None,
+            "follow_recovered_share": len(recoveries) / losses if losses else None,
             "follow_time_to_recover_mean_s": float(np.mean(recoveries)) if recoveries else None,
         }
 
-    @staticmethod
-    def _goals(rows: pl.DataFrame, t: np.ndarray) -> dict[str, typing.Any]:
-        sent = rows.filter(pl.col("goal_sent"))
-        span = float(t[-1] - t[0])
-        return {
-            "follow_goal_rate_hz": sent.height / span if span > 0 else None,
-            "follow_updates": int(sent.filter(pl.col("method") == "update").height),
-            "follow_resends": int(sent.filter(pl.col("method") == "resend").height),
-        }
-
-    def _clearance(self, episode: AlignedEpisodeBundle, rows: pl.DataFrame) -> dict[str, typing.Any]:
-        radii = {target: self._ped_radius(episode, target) for target in rows["target"].drop_nulls().unique().to_list()}
-        ped_radius = np.array([np.nan if radii.get(target) is None else radii[target] for target in rows["target"].to_list()], dtype=np.float64)
-        distance = rows["distance"].to_numpy().astype(np.float64)
-        valid = ~np.isnan(distance) & ~np.isnan(ped_radius)
-        if not valid.any():
+    def _clearance(self, ticks: list[_Ticks]) -> dict[str, typing.Any]:
+        runs = 0
+        lowest: list[float] = []
+        for tick in ticks:
+            if tick.radius is None:
+                continue
+            distance = tick.distance[~np.isnan(tick.distance)]
+            if len(distance) == 0:
+                continue
+            clearance = distance - self.robot_params.robot_radius - tick.radius
+            lowest.append(float(np.min(clearance)))
+            runs += len(_runs(clearance < CLOSE_PASS_CLEARANCE_M))
+        if not lowest:
             return {}
-        clearance = distance[valid] - self.robot_params.robot_radius - ped_radius[valid]
-        return {
-            "follow_min_clearance_m": float(np.min(clearance)),
-            "follow_close_passes": len(_runs(clearance < CLOSE_PASS_CLEARANCE_M)),
-        }
+        return {"follow_min_clearance_m": min(lowest), "follow_close_passes": runs}
 
     def _ped_radius(self, episode: AlignedEpisodeBundle, target: str) -> float | None:
         peds = self.native_ped_frame(episode)
@@ -171,15 +217,28 @@ class FollowMetricsCalculator(BaseMetricCalculator):
         radii = peds.filter((bare == target) | bare.str.starts_with(f"{target}/"))["radius_m"].drop_nulls().drop_nans()
         return float(radii[0]) if len(radii) else None
 
+    def _goals(self, goals: pl.DataFrame | None, spans: list[tuple[int, int]], episode: AlignedEpisodeBundle) -> dict[str, typing.Any]:
+        if goals is None or not {"t_ns", "pos_x", "pos_y"} <= set(goals.columns):
+            return {}
+        inside = pl.lit(False)
+        for start, end in spans:
+            inside = inside | ((pl.col("t_ns") >= start) & (pl.col("t_ns") < end))
+        rows = goals.drop_nulls(["pos_x", "pos_y"]).filter(inside).sort("t_ns")
+        if rows.height == 0:
+            return {}
+        seconds = sum((end - start) / SEC_NS for start, end in spans)
+        results: dict[str, typing.Any] = {"follow_goal_rate_hz": rows.height / seconds if seconds > 0 else None}
+        results.update(self._motion(episode, rows))
+        return results
+
     def _motion(self, episode: AlignedEpisodeBundle, rows: pl.DataFrame) -> dict[str, typing.Any]:
         x, y, yaw, t_ns = self.resolve_native_pose(episode)
-        goals = rows.filter(pl.col("goal_sent") & pl.col("goal_x").is_not_null() & pl.col("goal_y").is_not_null())
         if len(t_ns) < 2:
             return {}
         stalls = turn_aways = 0
         seconds = (t_ns - t_ns[0]) / SEC_NS
         step = np.hypot(np.diff(x), np.diff(y)) / np.maximum(np.diff(seconds), 1e-9)
-        for t0_ns, gx, gy in goals.select("t_ns", "goal_x", "goal_y").iter_rows():
+        for t0_ns, gx, gy in rows.select("t_ns", "pos_x", "pos_y").iter_rows():
             t0 = (t0_ns - t_ns[0]) / SEC_NS
             stalls += self._stalled(t0, seconds, step, x, y, gx, gy)
             turn_aways += self._turned_away(t0, seconds, x, y, yaw, gx, gy)

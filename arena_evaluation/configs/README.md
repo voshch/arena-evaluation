@@ -212,11 +212,9 @@ arena evaluation run --benchmark-dir <run_id> --report-manifest characterization
 
 `follow_benchmark` covers the follow scenarios, `follow_crowd` the airport crowd,
 and `follow_group` a group crossing between robot and target, all on seeds 0-4.
-`follow_tuning` uses a straight walker and an S-bend on seeds 100-102.
-`follow_main` compares planners and behind/standoff goal rules. The
-`follow_noise_behind` and `follow_noise_standoff` contests add observation noise
-and delay; `follow_recovery_off_behind` and `follow_recovery_off_standoff` turn
-recovery off for each rule. The `follow_tuning` contest varies update settings.
+`follow_noise` repeats `follow_benchmark` with observation noise of 0.3 m and
+delay of 0.5 s on every follow phase. The `follow_main` contest compares four
+planners.
 
 ### Landmark suite
 

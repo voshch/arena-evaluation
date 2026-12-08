@@ -137,6 +137,38 @@ def _zones_for_world(world: str | None) -> list[ZoneGeometry] | None:
     return world_cache[world]
 
 
+def replay_context(
+    calculator: BaseMetricCalculator,
+    episode: AlignedEpisodeBundle,
+    events: pl.DataFrame,
+    poses: pl.DataFrame,
+    zones: list[ZoneGeometry],
+    robot: str,
+) -> EvalContext:
+    """Judge samples of the robot's sorted `task_pose` stream with the recorded pedestrians, fleet, clips and wall grid."""
+    t_ns = poses["t_ns"].to_numpy()
+    gestures = episode.topics.get("pedestrian_gestures") if episode.topics else None
+    peds_df = calculator.native_ped_frame(episode)
+    peds_frames = frames_of(peds_df) if peds_df is not None and len(peds_df) > 0 else []
+    return EvalContext(
+        events=events,
+        t_ns=t_ns,
+        pos_x=poses["pos_x"].to_numpy(),
+        pos_y=poses["pos_y"].to_numpy(),
+        data=poses,
+        zones_by_name={zone.name: zone for zone in zones},
+        entity_roster=entity_roster(episode.semantic_snapshot),
+        ped_roster=ped_roster(peds_df),
+        yaw=poses["yaw"].to_numpy(),
+        fleet=resample_fleet(episode.fleet, t_ns, robot),
+        walls=load_wall_grid(calculator.world, occluder_height(episode)) if calculator.world else None,
+        clips=clips_on_axis(peds_df, gestures, t_ns),
+        holding=robot_holding_series(events, robot),
+        peds_frames=peds_frames,
+        peds_times=np.array([int(frame["t_ns"][0]) for frame in peds_frames], dtype=np.int64),
+    )
+
+
 class TaskReplayCalculator(BaseMetricCalculator):
     """Replays the robot's recorded phases with the shared judge and compares its verdicts to the recorded ones."""
 
@@ -193,26 +225,7 @@ class TaskReplayCalculator(BaseMetricCalculator):
 
         poses = poses.sort("t_ns")
         t_ns = poses["t_ns"].to_numpy()
-        gestures = episode.topics.get("pedestrian_gestures") if episode.topics else None
-        peds_df = self.native_ped_frame(episode)
-        peds_frames = frames_of(peds_df) if peds_df is not None and len(peds_df) > 0 else []
-        ctx = EvalContext(
-            events=events,
-            t_ns=t_ns,
-            pos_x=poses["pos_x"].to_numpy(),
-            pos_y=poses["pos_y"].to_numpy(),
-            data=poses,
-            zones_by_name={zone.name: zone for zone in zones},
-            entity_roster=entity_roster(snapshot),
-            ped_roster=ped_roster(peds_df),
-            yaw=poses["yaw"].to_numpy(),
-            fleet=resample_fleet(episode.fleet, t_ns, robot),
-            walls=load_wall_grid(self.world, occluder_height(episode)),
-            clips=clips_on_axis(peds_df, gestures, t_ns),
-            holding=robot_holding_series(events, robot),
-            peds_frames=peds_frames,
-            peds_times=np.array([int(frame["t_ns"][0]) for frame in peds_frames], dtype=np.int64),
-        )
+        ctx = replay_context(self, episode, events, poses, zones, robot)
         spans = _active_phase_spans(robot_series, int(t_ns[-1]) + 1)
         disagreements = _replay_phases(
             phases,

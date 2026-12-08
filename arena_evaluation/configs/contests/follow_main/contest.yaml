@@ -1,45 +1,18 @@
-# Four planners x both goal rules, recovery on, no observation noise.
-- name: nav2_rpp_standoff
+# Four follow planners: nav2 RPP, nav2 MPPI, DRL-VO and meshnav.
+- name: nav2_rpp
   mobile:
     driver: nav2
     inter_planner: follow_point
     params_overlay: follow_dynamic_rpp
-  task.episode.follow.goal_rule: standoff
-- name: nav2_mppi_standoff
+- name: nav2_mppi
   mobile:
     driver: nav2
     inter_planner: follow_point
     params_overlay: follow_dynamic
     local_planner: mppi
-  task.episode.follow.goal_rule: standoff
-- name: drlvo_standoff
+- name: drlvo
   mobile:
     driver: drl
     planner: drlvo
-  task.episode.follow.goal_rule: standoff
-- name: meshnav_standoff
+- name: meshnav
   mobile: meshnav
-  task.episode.follow.update.period: '0.5'
-  task.episode.follow.goal_rule: standoff
-- name: nav2_rpp_behind
-  mobile:
-    driver: nav2
-    inter_planner: follow_point
-    params_overlay: follow_dynamic_rpp
-  task.episode.follow.goal_rule: behind
-- name: nav2_mppi_behind
-  mobile:
-    driver: nav2
-    inter_planner: follow_point
-    params_overlay: follow_dynamic
-    local_planner: mppi
-  task.episode.follow.goal_rule: behind
-- name: drlvo_behind
-  mobile:
-    driver: drl
-    planner: drlvo
-  task.episode.follow.goal_rule: behind
-- name: meshnav_behind
-  mobile: meshnav
-  task.episode.follow.update.period: '0.5'
-  task.episode.follow.goal_rule: behind

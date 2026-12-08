@@ -434,13 +434,6 @@ def _every_topic_bag(path: pathlib.Path) -> pathlib.Path:
         ),
         ("/env_0/jackal/characterization_phase", STRING, {"data": "ramp_up"}, 2 * SEC),
         (
-            "/env_0/jackal/follow/status",
-            STRING,
-            {"data": json.dumps({"t": 1.5, "target": "nurse", "state": "SEEK", "seen": False, "distance": 3.0, "distance_error": 1.8, "goal_sent": True, "method": "update", "standing": False, "rule": "standoff", "recovery": True, "last_goal": [1.0, 2.0, 0.5]})},
-            2 * SEC,
-        ),
-        ("/env_0/jackal/follow/status", STRING, {"data": json.dumps({"t": 1.6, "state": "FOLLOW", "seen": True, "distance": None, "last_goal": None, "goal_sent": False})}, 3 * SEC),
-        (
             "/env_0/jackal/characterization_schedule",
             STRING,
             _schedule(("a", 0.2), ("b", 0.4)),
@@ -892,34 +885,6 @@ def test_monitor_power_energy_and_plan_topics(every_topic: tuple[pathlib.Path, d
     plan = jackal.robot_plans.collect().sort("waypoint_idx")
     assert plan["x"].to_list() == [0.0, 1.0]
     assert plan["yaw"].to_list() == pytest.approx([0.0, math.pi / 2])
-
-
-def test_follow_status_becomes_one_row_per_message(every_topic: tuple[pathlib.Path, dict]):
-    _, bundles = every_topic
-
-    rows = bundles["env_0_jackal"].robot_follow_status.collect().sort("t_ns")
-    assert rows["t_ns"].to_list() == [2 * SEC, 3 * SEC]
-    assert rows.row(0, named=True) == {
-        "t_ns": 2 * SEC,
-        "env_id": "env_0",
-        "robot_id": "env_0_jackal",
-        "t": 1.5,
-        "target": "nurse",
-        "state": "SEEK",
-        "seen": False,
-        "distance": 3.0,
-        "distance_error": 1.8,
-        "goal_sent": True,
-        "method": "update",
-        "standing": False,
-        "rule": "standoff",
-        "recovery": True,
-        "goal_x": 1.0,
-        "goal_y": 2.0,
-        "goal_yaw": 0.5,
-    }
-    second = rows.row(1, named=True)
-    assert (second["state"], second["seen"], second["distance"], second["goal_x"], second["method"]) == ("FOLLOW", True, None, None, None)
 
 
 def test_task_pose_and_initialpose_topics(every_topic: tuple[pathlib.Path, dict]):

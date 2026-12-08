@@ -152,21 +152,18 @@ a "lower is better" value x maps to `1 / (1 + x / scale)` (0 -> 1, x == scale ->
 
 ## Follow metrics (follow_metrics)
 
-Scores following distance, visibility, goal updates and motion from `robot_follow_status`
-and the robot track. Code: `performance/follow_metrics.py`, columns of `fact_robots`.
-Every key is NULL without timed follow status rows. Distance errors need a recorded
-distance error; recovery share needs a loss and recovery time needs a recovery. Clearance
-needs the followed pedestrian's radius, matched by the status `target`, and a recorded distance. Motion counts need at least two poses.
+Scores following distance, visibility and goals of an episode whose robot phases hold a `FollowPhase`. Code: `performance/follow_metrics.py`, columns of `fact_robots`.
+Each follow phase's active span is replayed with the shared judge over the robot's `task_pose` stream, the person's distance and `robot sees <ped>` (range plus wall line of sight, as `lost_after` judges it) taken per judged tick, and the replay of a phase stops when it is met or lost.
+Every key is NULL without a follow phase, a `task_pose` stream or a recorded active span. Distance errors need the person's recorded position, clearance needs the followed pedestrian's radius matched by the phase `target`. The goal keys read the recorded `goal_pose` messages inside the follow spans, so they are NULL for planners that are not fed by `goal_pose`, and the motion counts also need at least two poses.
 
 | Key | Unit | Definition |
 |---|---|---|
-| `follow_dist_err_mean`, `follow_dist_err_p95` | m | mean and 95th percentile absolute distance error |
-| `follow_time_unseen_s` | s | unseen status time, each interval capped at 0.1 s |
-| `follow_losses`, `follow_recovered` | count | consecutive unseen runs and runs followed by a seen row |
+| `follow_dist_err_mean`, `follow_dist_err_p95` | m | mean and 95th percentile of the absolute difference between the robot-person distance and the phase `distance` |
+| `follow_time_unseen_s` | s | judged time where the person is not seen, each interval capped at 0.1 s |
+| `follow_losses`, `follow_recovered` | count | consecutive unseen runs and runs followed by a seen tick |
 | `follow_recovered_share` | ratio | recovered runs divided by losses |
-| `follow_time_to_recover_mean_s` | s | mean time from loss to the first seen row of recovered runs |
-| `follow_goal_rate_hz` | Hz | sent goals divided by status time span, NULL when the span is zero |
-| `follow_updates`, `follow_resends` | count | sent goals marked as update or resend |
+| `follow_time_to_recover_mean_s` | s | mean time from loss to the first seen tick of recovered runs |
+| `follow_goal_rate_hz` | Hz | recorded goals divided by follow-span time |
 | `follow_min_clearance_m` | m | minimum center distance less the robot radius and the followed pedestrian's radius |
 | `follow_close_passes` | count | consecutive runs with clearance below 0.5 m |
 | `follow_stalls` | count | goals followed within 3 s by at least 1 s below 0.05 m/s and over 0.5 m from the goal |

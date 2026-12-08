@@ -66,7 +66,6 @@ _AGENT_META_SCHEMA = "arena_humansim_msgs/msg/AgentMeta"
 _INTERACTION_FRAME_SCHEMA = "arena_humansim_msgs/msg/InteractionFrame"
 _ANIMATION_STATES_SCHEMA = "arena_people_msgs/msg/AnimationStates"
 _GOAL_POSE_SCHEMA = "geometry_msgs/msg/PoseStamped"
-_STRING_SCHEMA = "std_msgs/msg/String"
 _OCCUPANCY_GRID_SCHEMA = "nav_msgs/msg/OccupancyGrid"
 _STATIC_ANCHOR_CHILD = re.compile(r"(env_\d+)(?:/map)?")
 _MAP_ANCHOR_CHILD = re.compile(r"(env_\d+)/map")
@@ -333,7 +332,6 @@ _ROUTES: tuple[tuple[Predicate, Handler], ...] = (
     (_topic("/characterization_phase"), _sink(context.record_characterization_phase)),
     (_topic("/characterization_schedule"), _recorder("_schedules")),
     (_topic("/hearing/search_state"), _sink(context.record_hearing_search_state)),
-    (_topic("/follow/status", schema=_STRING_SCHEMA), _sink(context.record_follow_status)),
     (_topic("/state/episode"), _episode),
     (_topic("/state/semantics"), _sink(context.record_semantics)),
     (_topic("/state/robots"), _fleet_snapshot),
