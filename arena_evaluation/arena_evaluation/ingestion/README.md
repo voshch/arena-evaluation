@@ -171,7 +171,7 @@ Simulator backends declare further topics on the latched `/{parent_ns}/state/rec
 
 ## metadata.py - IngestionMetadata
 
-Builds the `RunMetadata` of one episode, written to `episode_XXX.yaml`. `modes` and `params` stay NULL until the episode's `EpisodeRecord` arrives.
+Builds the `RunMetadata` of one episode, written to `episode_XXX.yaml`. `modes` and `params` stay NULL until the episode's `EpisodeRecord` arrives. Its `simulator` and `physics` come from the recorder params `sim` and `sim.physics`, empty when unset.
 
 ```python
 metadata = IngestionMetadata.create_episode_metadata(

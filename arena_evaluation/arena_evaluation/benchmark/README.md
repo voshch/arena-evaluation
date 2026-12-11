@@ -33,6 +33,14 @@ arena evaluation benchmark                     # Launch a benchmark campaign
 
 The runner takes a suite (ordered stages) and a contest (planner lineup). It creates a step grid as the Cartesian product of contestants and stages, groups consecutive steps by `(contestant, robot, simulator)`, and spawns one environment per group.
 
+Every env gets `sim` (default `default_sim()`) and `sim.physics` (default the
+simulator's own physics, `default_physics(sim)`, MuJoCo under `sim:=isaac`). The
+manifest stores `physics` beside `simulator`, and a resume restores both, `physics`
+from the manifest, else its `launch_args["sim.physics"]`, else the simulator.
+`arena evaluation status`, the dashboard's `run_status` and `BenchmarkState` show
+`physics` next to `simulator`, and `arena evaluation list` and the mcp
+`evaluation_runs` carry it as a `physics` column.
+
 For each group:
 1. Calls `/arena/spawn_env` with launch arguments derived from the first step.
 2. Waits for environment registration on `/arena/state/envs`.

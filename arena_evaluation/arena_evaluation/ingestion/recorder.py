@@ -232,6 +232,8 @@ _RECORDER_PARAMS = (
     Param[str]("local_planner", "", description="Local planner under test."),
     Param[str]("inter_planner", "", description="Intermediate planner under test."),
     Param[str]("robot", "", description="Robot model of the run."),
+    Param[str]("sim", "", description="Simulator that shows the episodes."),
+    Param[str]("sim.physics", "", description="Simulator that runs the physics of the episodes."),
     Param[int](
         "episodes_requested",
         0,
@@ -298,6 +300,8 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
         self.contest_name = str(handles["contest_name"].value or "")
         self.local_planner = str(handles["local_planner"].value or "")
         self.inter_planner = str(handles["inter_planner"].value or "")
+        self.simulator = str(handles["sim"].value or "")
+        self.physics = str(handles["sim.physics"].value or "")
         self.episodes_requested = int(handles["episodes_requested"].value or 0)
         self.is_reference = bool(handles["is_reference"].value)
         ref_type = handles["reference_type"].value
@@ -1078,6 +1082,8 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
             inter_planner=self.inter_planner,
             task_generator_episode_id=self.current_sim_episode_id,
             agent_name=self.robot_model,
+            simulator=self.simulator,
+            physics=self.physics,
             workspace_dir=str(self.workspace_dir or self.episodes_root or "/opt/arena_ws"),
         )
         try:

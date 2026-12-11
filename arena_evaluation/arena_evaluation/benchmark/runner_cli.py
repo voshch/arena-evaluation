@@ -189,6 +189,7 @@ def fresh_manifest(
     env_n: int,
     headless: bool,
     simulator: str,
+    physics: str,
     scale_episodes: float,
     cli_args: list[str],
 ) -> Manifest:
@@ -202,6 +203,7 @@ def fresh_manifest(
         headless=headless,
         config_hash=config_hash,
         simulator=simulator,
+        physics=physics,
         scale_episodes=scale_episodes,
         suite_name=suite.name,
         contest_name=contest.name,

@@ -124,6 +124,8 @@ def _bare_node(**overrides) -> DataRecorderNode:
     node._episode_id_offset = 0
     node.episodes_root = None
     node.robot_model = "unknown"
+    node.simulator = "gazebo"
+    node.physics = "mujoco"
     node.known_robots = set()
     node._robot_params = {}
     node._robot_snapshots = {}

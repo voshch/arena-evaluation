@@ -636,6 +636,7 @@ def evaluation_runs(
                     "suite",
                     "contest",
                     "simulator",
+                    "physics",
                     "created_at",
                     "state",
                     "steps_total",

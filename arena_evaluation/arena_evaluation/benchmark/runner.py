@@ -18,7 +18,7 @@ import typing
 
 import rclpy
 from ament_index_python.packages import get_package_share_directory
-from arena_bringup.defaults import default_sim
+from arena_bringup.defaults import default_physics, default_sim
 from arena_evaluation_msgs.msg import BenchmarkState
 from arena_rclpy_mixins import ActionClientWrapper, ArenaMixinNode, ClientWrapper
 from arena_rclpy_mixins.spin import start_loop_watchdog
@@ -184,6 +184,7 @@ class BenchmarkRunner(runner_impl._RunnerEnvMixin, runner_impl._RunnerExecMixin,
         contest: Contest,
         *,
         simulator: str | None,
+        physics: str | None,
         scale_episodes: float,
         env_n: int,
         run_id: str,
@@ -204,6 +205,7 @@ class BenchmarkRunner(runner_impl._RunnerEnvMixin, runner_impl._RunnerExecMixin,
     ) -> None:
         super().__init__("arena_benchmark_runner")
         self._suite, self._contest, self._simulator = suite, contest, simulator
+        self._physics = physics
         self._suite_bundle_dir, self._scale_episodes, self._env_n = (
             suite_bundle_dir,
             scale_episodes,
@@ -324,10 +326,12 @@ def cli_main(argv: list[str] | None = None) -> int:
                 resume_id = resolved
             run_dir = RunDir.open(root, resume_id, lane=lane)
             manifest = run_dir.manifest
-            suite, contest, scale_episodes, simulator = runner_plan._resolve_resume_config(manifest)
+            suite, contest, scale_episodes, simulator, physics = runner_plan._resolve_resume_config(manifest)
             suite_bundle_dir = runner_plan._suite_bundle_dir(manifest.suite_name)
             if simulator is not None:
                 arena_passthrough["sim"] = simulator
+            if physics is not None:
+                arena_passthrough["sim.physics"] = physics
             runner_plan._warn_config_drift(manifest)
             run_dir.progress.write_comment(f"resumed at {datetime.datetime.now(tz=datetime.UTC).isoformat()}")
         else:
@@ -352,6 +356,7 @@ def cli_main(argv: list[str] | None = None) -> int:
         env_n = int(arena_passthrough.get("env.n", "1"))
         headless = arena_passthrough.get("headless", "false").lower() in ("true", "1")
         simulator = arena_passthrough.setdefault("sim", default_sim())
+        physics = arena_passthrough["sim.physics"] = arena_passthrough.get("sim.physics") or default_physics(simulator)
         steps = runner_plan._all_steps(contest, suite, scale_episodes)
         if not args.resume and (problems := runner_plan._preflight_contest(contest)):
             for problem in problems:
@@ -389,6 +394,7 @@ def cli_main(argv: list[str] | None = None) -> int:
                 env_n=env_n,
                 headless=headless,
                 simulator=simulator,
+                physics=physics,
                 scale_episodes=scale_episodes,
                 cli_args=sys.argv[1:] if argv is None else list(argv),
             )
@@ -431,6 +437,7 @@ def cli_main(argv: list[str] | None = None) -> int:
             suite=suite,
             contest=contest,
             simulator=simulator,
+            physics=physics,
             scale_episodes=scale_episodes,
             env_n=env_n,
             run_id=run_dir.manifest.run_id,
