@@ -69,6 +69,7 @@ from .runner_plan import (
     episode_line,
     group_pending,
     pick_block,
+    preload_targets,
     resolve_planner_identity,
     robot_has_depth_camera,
     stage_request,
@@ -725,6 +726,40 @@ class _RunnerEnvMixin(_RunnerHost):
         self._close_arena_log()
         print("benchmark: arena runtime shutdown complete.", flush=True)
 
+    def _arena_env(self) -> dict[str, str]:
+        ros_log_dir = self._run_dir.ros_log_dir
+        ros_log_dir.mkdir(parents=True, exist_ok=True)
+        proc_env = {**os.environ, "ROS_LOG_DIR": str(ros_log_dir)}
+        if self._suite_bundle_dir is not None:
+            worlds_dir = self._suite_bundle_dir / "worlds"
+            if worlds_dir.is_dir():
+                outer = proc_env.get("ARENA_WORLD_PATH")
+                proc_env["ARENA_WORLD_PATH"] = f"{outer}:{worlds_dir}" if outer else str(worlds_dir)
+        return proc_env
+
+    async def _preload_assets(self, steps: typing.Iterable[Step]) -> list[str]:
+        """Fetch the assets of the steps' worlds, scenarios and modes before any env boots on them, returning the worlds left incomplete."""
+        incomplete: list[str] = []
+        for world, flags in preload_targets(step.stage for step in steps).items():
+            _log.info(f"fetching the assets of world {world!r}")
+            with self._run_dir.log_path.open("a") as log:
+                proc = subprocess.Popen(
+                    ["ros2", "run", "arena_simulation_setup", "preload_world", world, *flags],
+                    stdout=log,
+                    stderr=subprocess.STDOUT,
+                    start_new_session=True,
+                    env=self._arena_env(),
+                )
+            try:
+                returncode = await asyncio.get_running_loop().run_in_executor(None, proc.wait)
+            finally:
+                if proc.poll() is None:
+                    await self._terminate_group(proc, ((signal.SIGTERM, _ARENA_SIGTERM_GRACE_S),))
+            if returncode != 0:
+                incomplete.append(world)
+                _log.error(f"fetching the assets of world {world!r} failed, {self._run_dir.log_path} names the missing ones, continuing without them")
+        return incomplete
+
     async def _start_arena(self) -> None:
         command = [
             "ros2",
@@ -734,14 +769,6 @@ class _RunnerEnvMixin(_RunnerHost):
             *(f"{key}:={value}" for key, value in self._arena_passthrough.items()),
         ]
         self._arena_log_file = self._run_dir.log_path.open("a")
-        ros_log_dir = self._run_dir.ros_log_dir
-        ros_log_dir.mkdir(parents=True, exist_ok=True)
-        proc_env = {**os.environ, "ROS_LOG_DIR": str(ros_log_dir)}
-        if self._suite_bundle_dir is not None:
-            worlds_dir = self._suite_bundle_dir / "worlds"
-            if worlds_dir.is_dir():
-                outer = proc_env.get("ARENA_WORLD_PATH")
-                proc_env["ARENA_WORLD_PATH"] = f"{outer}:{worlds_dir}" if outer else str(worlds_dir)
         self._runtime_up.clear()
         self._runtime_started_at = time.time()
         self._arena_proc = subprocess.Popen(
@@ -749,7 +776,7 @@ class _RunnerEnvMixin(_RunnerHost):
             stdout=self._arena_log_file,
             stderr=subprocess.STDOUT,
             start_new_session=True,
-            env=proc_env,
+            env=self._arena_env(),
         )
         self._arena_watch = asyncio.create_task(self._watch_arena_proc(self._arena_proc), name="arena_proc_watch")
         await self._await_alive(
@@ -783,6 +810,7 @@ if typing.TYPE_CHECKING:
         async def _await_episode_result(self, ac: ActionClientWrapper, goal_handle: ClientGoalHandle, env_id: int) -> RunEpisode.Impl.GetResultService.Response: ...
         async def _best_effort_despawn(self, env_id: int, timeout: float) -> None: ...
         async def _despawn_env(self, env_id: int) -> None: ...
+        async def _preload_assets(self, steps: typing.Iterable[Step]) -> list[str]: ...
         async def _push_stage_config(self, env_id: int, step: Step) -> None: ...
         async def _recover_sim(self, reason: str, generation: int) -> None: ...
         async def _restart_arena(self) -> None: ...
@@ -1409,6 +1437,7 @@ class _RunnerExecMixin(_RunnerExecHost):
         steps_total = len(results) + len(pending)
         self._publish_state(results, steps_total)
         _log.info(f"benchmark: signalled READY on {STATE_TOPIC}")
+        incomplete = await self._preload_assets(pending)
         await self._start_arena()
         self._global_episode_id_offset = self._episode_id_offset()
         self._total_groups = len(group_pending(pending, self._simulator, self._world_swap))
@@ -1520,6 +1549,8 @@ class _RunnerExecMixin(_RunnerExecHost):
                 f"\nbenchmark: strict verdict: {len(strict_failed)} cell(s) did not complete cleanly: {', '.join(strict_failed)}",
                 flush=True,
             )
+        if incomplete:
+            print(f"\nbenchmark: ran without all assets of world(s) {', '.join(incomplete)}, {self._run_dir.log_path} names the missing ones", flush=True)
         efficacy_failed = False
         if self._efficacy is not None:
             table = [
