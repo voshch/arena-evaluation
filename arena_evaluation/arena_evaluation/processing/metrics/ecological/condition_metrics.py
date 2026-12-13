@@ -39,6 +39,7 @@ from arena_evaluation.processing.metrics.common.zones import (
     ZoneGeometry,
     extract_zone_geometry,
 )
+from arena_evaluation.processing.metrics.edge_case.provenance import scenario_param_name
 from arena_evaluation.processing.pedestrian_frames import frames_of
 from arena_evaluation.storage.registry import MetricScope, define_metric
 from arena_evaluation.storage.schemas import AlignedEpisodeBundle
@@ -118,8 +119,9 @@ def load_zone_geometry(world_name: str) -> list[ZoneGeometry] | None:
 
 def occluder_height(episode: AlignedEpisodeBundle) -> float | None:
     """Recorded sight-blocking height, None when absent or disabled."""
-    params = episode.run.params if episode.run is not None else {}
-    height = float(params.get("task.scenario.sees.occluder_height", -1.0))
+    run = episode.run
+    name = None if run is None else scenario_param_name(run.modes, "sees.occluder_height", run.task_layer)
+    height = -1.0 if run is None or name is None else float(run.params.get(name, -1.0))
     return height if height >= 0.0 else None
 
 

@@ -100,16 +100,22 @@ def human_radii(scenario: Mapping[str, typing.Any]) -> dict[str, float]:
     return radii
 
 
-def scenario_file(modes: Mapping[str, list[str]], params: Mapping[str, typing.Any], layer: str = "") -> str | None:
-    """The scenario file the `scenario` task mode ran under the task runtime `layer`, None when no axis selects it."""
+def scenario_param_name(modes: Mapping[str, list[str]], leaf: str, layer: str = "") -> str | None:
+    """Full name of the `scenario` task mode param `leaf` under the task runtime `layer`, None when no axis selects the mode."""
     from arena_runtime.env.task_layer import task_layer
 
     namespaces = task_layer(layer).mode_namespaces()
     for axis, names in modes.items():
         namespace = namespaces.get(axis, {}).get("scenario")
-        if "scenario" in names and namespace and params.get(f"{namespace}.file"):
-            return str(params[f"{namespace}.file"])
+        if "scenario" in names and namespace:
+            return f"{namespace}.{leaf}"
     return None
+
+
+def scenario_file(modes: Mapping[str, list[str]], params: Mapping[str, typing.Any], layer: str = "") -> str | None:
+    """The scenario file the `scenario` task mode ran under the task runtime `layer`, None when no axis selects it."""
+    name = scenario_param_name(modes, "file", layer)
+    return str(params[name]) if name and params.get(name) else None
 
 
 def scenario_name(run: RunMetadata | None) -> str | None:

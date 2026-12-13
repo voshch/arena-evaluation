@@ -244,7 +244,7 @@ levels:
         recording_started_at="",
         python_version="",
         ros_distro="",
-        modes={},
+        modes={"robots": ["scenario"], "obstacles": ["random"]},
         params={},
     )
     previous = os.environ.get("ARENA_ASSETS_DIR_LOCAL")
