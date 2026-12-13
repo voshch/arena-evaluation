@@ -69,6 +69,7 @@ def test_benchmark_argv_renders_runner_options_and_launch_args():
         spawn_budget=120.0,
         world_swap=True,
         lanes=3,
+        lane_cpus="0-3/4-7/8-11",
         sim="flatsim",
         headless=False,
         env_n=4,
@@ -90,6 +91,7 @@ def test_benchmark_argv_renders_runner_options_and_launch_args():
     assert argv[argv.index("--retries") + 1] == "0"
     assert argv[argv.index("--efficacy") + 1] == "0.5"
     assert argv[argv.index("--lanes") + 1] == "3"
+    assert argv[argv.index("--lane-cpus") + 1] == "0-3/4-7/8-11"
     assert {
         "sim:=flatsim",
         "headless:=false",
@@ -98,6 +100,11 @@ def test_benchmark_argv_renders_runner_options_and_launch_args():
         "task.episode.fail_on_collision:=true",
         "complexity:=2",
     } <= set(argv)
+
+
+def test_benchmark_argv_refuses_lane_cpus_without_lanes():
+    with pytest.raises(ToolError, match="lane_cpus pins the lanes"):
+        runs.benchmark_argv(suite="basic", contest="basic", run_id="r3", lane_cpus="off")
 
 
 def test_benchmark_argv_resume_names_the_run_and_refuses_configs():

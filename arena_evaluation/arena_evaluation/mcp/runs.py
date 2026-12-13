@@ -116,6 +116,7 @@ def benchmark_argv(
     scale_episodes: float | None = None,
     data_root: str | None = None,
     lanes: int | None = None,
+    lane_cpus: str | None = None,
     sim: str | None = None,
     headless: bool | None = None,
     env_n: int | None = None,
@@ -125,6 +126,11 @@ def benchmark_argv(
     viz_port: int | None = None,
 ) -> list[str]:
     """The `arena evaluation benchmark` arguments for these options, always naming the run id."""
+    if lane_cpus is not None and not lanes:
+        raise ToolError(
+            "lane_cpus pins the lanes of a lanes run",
+            hint="pass lanes as well, or drop lane_cpus",
+        )
     if resume:
         if suite is not None or contest is not None:
             raise ToolError(
@@ -166,6 +172,7 @@ def benchmark_argv(
             ("--scale-episodes", scale_episodes),
             ("--data-root", data_root),
             ("--lanes", lanes),
+            ("--lane-cpus", lane_cpus),
             ("--viz-port", viz_port),
         )
     )
@@ -374,6 +381,10 @@ async def evaluation_benchmark(
             ge=1,
         ),
     ] = None,
+    lane_cpus: Annotated[
+        str | None,
+        pydantic.Field(description="CPU pinning of the lanes: auto (default, spread over the L3 caches), off, or one CPU list per lane separated by '/' (e.g. 16-19/20-23), needs lanes"),
+    ] = None,
     sim: Annotated[
         str | None,
         pydantic.Field(description="sim:= launch arg, the suite's launch block or the runtime default when omitted"),
@@ -452,6 +463,7 @@ async def evaluation_benchmark(
         scale_episodes=scale_episodes,
         data_root=data_root_dir,
         lanes=lanes,
+        lane_cpus=lane_cpus,
         sim=sim,
         headless=headless,
         env_n=env_n,
@@ -502,6 +514,10 @@ async def evaluation_preflight(
             ge=1,
         ),
     ] = None,
+    lane_cpus: Annotated[
+        str | None,
+        pydantic.Field(description="CPU pinning of the lanes: auto (default, spread over the L3 caches), off, or one CPU list per lane separated by '/' (e.g. 16-19/20-23), needs lanes"),
+    ] = None,
     sim: Annotated[str | None, pydantic.Field(description="sim:= launch arg")] = None,
     launch_args: LaunchArgs = None,
     confirm_s: Confirm = 60.0,
@@ -512,6 +528,11 @@ async def evaluation_preflight(
             "pass planner names or all_planners=true, not both or neither",
             hint="planners_list or arena planners ls names them",
         )
+    if lane_cpus is not None and not lanes:
+        raise ToolError(
+            "lane_cpus pins the lanes of a lanes run",
+            hint="pass lanes as well, or drop lane_cpus",
+        )
     run_id = component(run_id or f"{utc_stamp()}-{'soak' if soak else 'preflight'}", "run_id")
     argv = [
         *([] if soak else ["--preflight"]),
@@ -520,6 +541,7 @@ async def evaluation_preflight(
         "--run-id",
         run_id,
         *(["--lanes", str(lanes)] if lanes else []),
+        *(["--lane-cpus", lane_cpus] if lane_cpus is not None else []),
     ]
     path = data_root() / run_id
     job = await cli.job(

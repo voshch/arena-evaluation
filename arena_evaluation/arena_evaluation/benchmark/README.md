@@ -268,7 +268,9 @@ Run ID format: `{YYYYMMDD-HHMMSS}-{suite}-{contest}`, `{YYYYMMDD-HHMMSS}-{lane}-
 
 ## Shared Runs
 
-`--lanes N` starts one runner per lane on the same run dir. Lanes claim env blocks so each runs once, and fold their files into `progress.csv` and `.benchmark_state.json`:
+`--lanes N` starts one runner per lane on the same run dir, each pinned to its own CPUs: `--lane-cpus auto` (default) gives each lane whole L3 caches dealt round robin when there are fewer lanes than caches, else spreads the lanes round robin over the L3 caches, each with a contiguous share of its cache's cores and their SMT siblings, leaves out the CPUs another live `--lanes` run holds, and the lane shell pins itself with `taskset` before it starts the runner. `--lane-cpus <cpus>/<cpus>/...` gives one CPU list per lane (`0-3/8-11`), `--lane-cpus off` leaves the lanes unpinned. The run prints `lanes: <fork> on CPUs <list>` per lane and each runner prints the affinity it got.
+
+Lanes claim env blocks so each runs once, and fold their files into `progress.csv` and `.benchmark_state.json`:
 
 ```
 <run_id>/
