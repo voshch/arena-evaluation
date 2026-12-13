@@ -1143,18 +1143,34 @@ def test_robots_fleet_callback_writes_the_caps_snapshot(env_node):
     assert "runtime_hash" not in snapshot
 
 
-def test_robots_fleet_callback_takes_the_controller_topics_from_the_caps_body(env_node):
-    node = env_node
-    node.current_time = 2000
-    node._begin_episode(0)
-    node.current_metadata = _make_run_metadata(robot_model=["unknown"])
+def test_robots_fleet_callback_takes_the_controller_topics_from_the_caps_body_under_gazebo(tmp_path):
+    for node in _node_fixture(tmp_path, "env_0", sim="gazebo"):
+        node.current_time = 2000
+        node._begin_episode(0)
+        node.current_metadata = _make_run_metadata(robot_model=["unknown"])
 
-    node.robots_fleet_callback(_fleet_message([("robot_0", "jackal")]))
+        node.robots_fleet_callback(_fleet_message([("robot_0", "jackal")]))
 
-    body = node._robot_snapshots["robot_0"]["effective"]["body"]
-    topics = {sub.topic for sub in node.subs}
-    assert f"/robot_0/{body['odom_topic']}" in topics
-    assert f"/robot_0/{body['cmd_vel_topic']}" in topics
+        body = node._robot_snapshots["robot_0"]["effective"]["body"]
+        topics = {sub.topic for sub in node.subs}
+        assert f"/robot_0/{body['odom_topic']}" in topics
+        assert f"/robot_0/{body['cmd_vel_topic']}" in topics
+
+
+@pytest.mark.parametrize("physics", ["mujoco", "isaac", "flatsim"])
+def test_robots_fleet_callback_reads_the_odom_topic_where_the_physics_serves_no_controller_odom(tmp_path, physics):
+    for node in _node_fixture(tmp_path, "env_0", **{"sim.physics": physics}):
+        node.current_time = 2000
+        node._begin_episode(0)
+        node.current_metadata = _make_run_metadata(robot_model=["unknown"])
+
+        node.robots_fleet_callback(_fleet_message([("robot_0", "jackal")]))
+
+        body = node._robot_snapshots["robot_0"]["effective"]["body"]
+        topics = [sub.topic for sub in node.subs]
+        assert topics.count("/robot_0/odom") == 1
+        assert f"/robot_0/{body['odom_topic']}" not in topics
+        assert f"/robot_0/{body['cmd_vel_topic']}" in topics
 
 
 def test_robots_fleet_callback_rewrites_the_snapshot_when_the_params_change(env_node):

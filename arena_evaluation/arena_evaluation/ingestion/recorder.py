@@ -51,6 +51,7 @@ _NS_PER_SECOND: Final[int] = 1_000_000_000
 _NS_PER_MILLISECOND: Final[int] = 1_000_000
 _ODOM_THROTTLE_RATE_HZ: Final[float] = 50.0
 _WORLD_FRAMES: Final[frozenset[str]] = frozenset({"map", "odom", "world"})
+_CONTROLLER_ODOM_PHYSICS: Final[frozenset[str]] = frozenset({"gazebo"})
 
 
 def min_interval_ns(rate_hz: float) -> int:
@@ -877,13 +878,13 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
 
         self._subscribe_recorded_rows(robot_ns)
         ns_prefix = f"/{robot_ns}" if robot_ns else ""
-        cmd_vel_topic, odom_topic = self._control_topics(self._robot_snapshots.get(robot_ns))
+        cmd_vel_topic, odom_topic = self._control_topics(self._robot_snapshots.get(robot_ns), self.physics or self.simulator)
         for rel, msg_type, rate_hz in (
             (odom_topic, Odometry, _ODOM_THROTTLE_RATE_HZ),
             (cmd_vel_topic, TwistStamped, DEFAULT_THROTTLE_RATE_HZ),
         ):
-            if rel and "/" in rel:
-                topic = f"{ns_prefix}/{rel}"
+            topic = f"{ns_prefix}/{rel}"
+            if rel and ("/" in rel or msg_type is Odometry) and topic not in self._topic_registry:
                 self._register_topic(topic, msg_type)
                 self.subs.append(
                     self.create_subscription(
@@ -934,12 +935,12 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
         return snapshot
 
     @staticmethod
-    def _control_topics(snapshot: dict[str, Any] | None) -> tuple[str, str]:
-        """The (cmd_vel_topic, odom_topic) of a caps snapshot's body, relative to the robot namespace."""
+    def _control_topics(snapshot: dict[str, Any] | None, physics: str) -> tuple[str, str]:
+        """The (cmd_vel_topic, odom_topic) of a caps snapshot's body relative to the robot namespace, odom wherever the physics serves no controller odom topic of its own."""
         body = None if snapshot is None else snapshot["effective"].get("body")
         if body is None:
             return "", ""
-        return str(body["cmd_vel_topic"]), str(body["odom_topic"])
+        return str(body["cmd_vel_topic"]), str(body["odom_topic"]) if physics in _CONTROLLER_ODOM_PHYSICS else "odom"
 
     def _create_throttled_callback(self, topic_name: str, *, rate_hz: float = DEFAULT_THROTTLE_RATE_HZ) -> Callable[[object], None]:
         """A callback through the topic's rate gate, overridden by record_rates_hz by exact name."""
