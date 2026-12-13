@@ -1595,6 +1595,29 @@ def test_stage_params_scenario_file_strips_suffix_under_the_mode_namespace():
     assert params[0].value.string_value == "4"
 
 
+def test_preload_targets_name_each_world_once_with_what_is_played_in_it():
+    from arena_evaluation.benchmark.runner_plan import preload_targets
+
+    played = {"robots": "scenario", "obstacles": "scenario"}
+    stages = [
+        _make_stage()._replace(map="office[0]", modes=played, config={"scenario": {"file": "4.yaml"}}),
+        _make_stage()._replace(map="office", modes=played, config={"scenario": {"file": "4"}}),
+        _make_stage()._replace(map="office", modes={"robots": "random", "obstacles": "random,scenario"}),
+        _make_stage()._replace(
+            map="hall",
+            config={
+                "scenario": {"file": "unplayed"},
+                "random": {"dynamic": {"min": 1, "max": 2, "models": ["arenian"]}, "static": {"max": 3, "models": ["shelf", "box"]}, "interactive": {"max": 0, "models": ["lamp"]}},
+            },
+        ),
+        _make_stage()._replace(map="hall", config={"random": {"interactive": {"models": ["shelf"]}}}),
+    ]
+    assert preload_targets(stages) == {
+        "office": ["--scenario", "4", "--scenario", "default"],
+        "hall": ["--no-scenarios", "--human", "arenian", "--object", "shelf", "--object", "box"],
+    }
+
+
 def test_stage_params_random_nested_counts():
     from arena_evaluation.benchmark.runner import stage_params
     from rcl_interfaces.msg import ParameterType

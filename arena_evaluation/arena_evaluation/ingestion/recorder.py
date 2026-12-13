@@ -27,6 +27,7 @@ from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 from rclpy.parameter import Parameter
 from rclpy.qos import QoSDurabilityPolicy, QoSProfile, QoSReliabilityPolicy
 from rclpy.serialization import serialize_message
+from rclpy.service import Service
 from rosgraph_msgs.msg import Clock
 
 from arena_evaluation.storage.manifest import MetadataWriter
@@ -130,29 +131,24 @@ def _state_types() -> dict[str, tuple[type, str, bool]]:
     """ros type name -> (msg class, topic basename, latched) of the state topics discovery subscribes in this env."""
     types: dict[str, tuple[type, str, bool]] = {}
     try:
-        from arena_humansim_msgs.msg import AgentStates, InteractionFrame
+        from arena_humansim_msgs.msg import InteractionFrame
 
         types["arena_humansim_msgs/msg/InteractionFrame"] = (
             InteractionFrame,
             "interactions",
             True,
         )
-        types["arena_humansim_msgs/msg/AgentStates"] = (
-            AgentStates,
-            "agent_states",
-            False,
-        )
     except ImportError:
         pass
     try:
-        from arena_people_msgs.msg import AnimationStates, Pedestrians
+        from arena_people_msgs.msg import AnimationStates, PedestrianFrame
 
         types["arena_people_msgs/msg/AnimationStates"] = (
             AnimationStates,
             "animation_states",
             False,
         )
-        types["arena_people_msgs/msg/Pedestrians"] = (Pedestrians, "arena_peds", False)
+        types["arena_people_msgs/msg/PedestrianFrame"] = (PedestrianFrame, "arena_peds", False)
     except ImportError:
         pass
     return types
@@ -385,22 +381,9 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
         self._log_info("Setting up topic subscriptions")
         self._setup_subscriptions()
 
-        try:
-            from arena_evaluation_msgs.srv import RecordEpisode
-        except ImportError:
-            RecordEpisode = None
-        if RecordEpisode is not None:
-            self.service_cb_group = MutuallyExclusiveCallbackGroup()
-            self._start_service = self.create_service(
-                RecordEpisode,
-                "start_episode",
-                self._start_episode_service_callback,
-                callback_group=self.service_cb_group,
-            )
-            self._log_info("start_episode service ready")
-        else:
-            self._start_service = None
-        self._log_info("Topic subscriptions ready. Waiting for first episode to open MCAP writer...")
+        self.service_cb_group = MutuallyExclusiveCallbackGroup()
+        self._start_service: Service | None = None
+        self._log_info("Topic subscriptions ready. Serving start_episode once the env's robot fleet arrives.")
 
     def _open_log_file(self):
         if self.log_file is not None and not self.log_file.closed:
@@ -523,7 +506,7 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
                 isinstance(msg_type, type)
                 and msg_type.__name__
                 in (
-                    "Pedestrians",
+                    "PedestrianFrame",
                     "AgentFrame",
                     "AgentMeta",
                     "InteractionFrame",
@@ -674,6 +657,7 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
                     topic_name,
                     self._create_unthrottled_callback(topic_name),
                     self.latched_qos,
+                    raw=True,
                 )
             else:
                 sub = self.create_subscription(
@@ -681,6 +665,7 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
                     topic_name,
                     self._create_throttled_callback(topic_name),
                     self.qos,
+                    raw=True,
                 )
             self.subs.append(sub)
             self._log_info(f"Discovered state topic: {topic_name} [{type_name}]{' latched' if latched else ''}")
@@ -849,6 +834,22 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
                     self._robot_snapshots[robot_ns] = snapshot
             if robot_ns not in self.known_robots:
                 self._subscribe_new_robot(robot_ns, robot.model, env_namespace)
+        if self._start_service is None:
+            self._serve_start_episode()
+
+    def _serve_start_episode(self) -> None:
+        """Offer the runner's start_episode service, which it waits for before running an episode."""
+        try:
+            from arena_evaluation_msgs.srv import RecordEpisode
+        except ImportError:
+            return
+        self._start_service = self.create_service(
+            RecordEpisode,
+            "start_episode",
+            self._start_episode_service_callback,
+            callback_group=self.service_cb_group,
+        )
+        self._log_info("start_episode service ready")
 
     def _subscribe_new_robot(self, robot_ns: str, robot_model: str, env_namespace: str) -> None:
         from .topics import get_topics

@@ -24,7 +24,7 @@ SEC = 1_000_000_000
 JOINT = "y_head"
 
 
-def _bag(uri: pathlib.Path, transition: bool = True) -> pathlib.Path:
+def _bag(uri: pathlib.Path, transition: bool = True, frame: bool = False) -> pathlib.Path:
     rosbag2_py = pytest.importorskip("rosbag2_py")
     pytest.importorskip("arena_people_msgs.msg")
     from arena_people_msgs.msg import (
@@ -33,6 +33,7 @@ def _bag(uri: pathlib.Path, transition: bool = True) -> pathlib.Path:
         AnimationStates,
         Gesture,
         Pedestrian,
+        PedestrianFrame,
         Pedestrians,
     )
     from rclpy.serialization import serialize_message
@@ -49,26 +50,34 @@ def _bag(uri: pathlib.Path, transition: bool = True) -> pathlib.Path:
         walker.joint_state.position = [angle]
         return Pedestrians(pedestrians=[walker, Pedestrian(name="idle", id=2)])
 
+    def wire(angle: float) -> object:
+        roster = peds(angle)
+        if not frame:
+            return roster
+        import arena_runtime.humans.wire as wire_module
+
+        return wire_module.pedestrian_frame(roster.pedestrians, roster.header)
+
     def anim(phase: str) -> AnimationStates:
         state = AnimationState(id=1, name="walker", base="walk")
         state.slots = [AnimationSlot(slot="arm", animation="gesture:point", phase=phase)]
         return AnimationStates(peds=[state])
 
     messages = [
-        ("arena_peds", peds(0.0), 1.0),
+        ("arena_peds", wire(0.0), 1.0),
         ("animation_states", anim("in"), 1.0),
-        ("arena_peds", peds(0.3), 1.05),
+        ("arena_peds", wire(0.3), 1.05),
     ]
     if transition:
         messages.append(("animation_states", anim("hold"), 1.05))
-    messages.append(("arena_peds", peds(0.3), 1.1))
+    messages.append(("arena_peds", wire(0.3), 1.1))
     writer = rosbag2_py.SequentialWriter()
     writer.open(
         rosbag2_py.StorageOptions(uri=str(uri), storage_id="mcap"),
         rosbag2_py.ConverterOptions("cdr", "cdr"),
     )
     for name, cls in (
-        ("arena_peds", Pedestrians),
+        ("arena_peds", PedestrianFrame if frame else Pedestrians),
         ("animation_states", AnimationStates),
     ):
         writer.create_topic(
@@ -89,12 +98,14 @@ def _fk(angles: dict, _body: object) -> tuple[dict, dict]:
     return {k: np.array([angles[JOINT], 0.0, 0.0]) for k in B.LINKS}, {}
 
 
+@pytest.mark.parametrize("frame", [False, True])
 def test_analyze_episode_flags_a_snap_inside_a_transition_window(
     tmp_path: pathlib.Path,
+    frame: bool,
 ) -> None:
     pytest.importorskip("arena_runtime.humans.gestures.qa")
     pytest.importorskip("arena_runtime.humans.pointing.contract")
-    result = B.analyze_episode(_bag(tmp_path / "bag"), _fk, None, source="recorded")
+    result = B.analyze_episode(_bag(tmp_path / "bag", frame=frame), _fk, None, source="recorded")
     assert (
         result["episode"],
         result["peds"],
@@ -103,7 +114,7 @@ def test_analyze_episode_flags_a_snap_inside_a_transition_window(
     ) == ("bag", 1, 1, 1)
     assert result["trans"].tolist() == pytest.approx([0.3, 0.0])
     assert result["steady"].tolist() == []
-    steady = B.analyze_episode(_bag(tmp_path / "flat", transition=False), _fk, None, source="recorded")
+    steady = B.analyze_episode(_bag(tmp_path / "flat", transition=False, frame=frame), _fk, None, source="recorded")
     assert (steady["events"], steady["events_over_gate"]) == (0, 0)
     assert steady["steady"].tolist() == pytest.approx([0.3, 0.0])
     assert steady["trans"].tolist() == []
@@ -163,7 +174,16 @@ def test_ped_angles_read_the_body_pose_and_fall_back_to_the_recorded_joint_state
     assert ped_angles(ped) == {"l_elbow": 0.4}
     rotations = semantic_to_body({"l_knee": -0.7})
     ped.body.joints = list(rotations)
-    ped.body.rotations = [Quaternion(x=float(q[0]), y=float(q[1]), z=float(q[2]), w=float(q[3])) for q in rotations.values()]
+    ped.body.rotations = [float(c) for q in rotations.values() for c in q]
     assert ped_angles(ped)["l_knee"] == pytest.approx(-0.7)
     recorded = SimpleNamespace(joint_state=ped.joint_state)
     assert ped_angles(recorded) == {"l_elbow": 0.4}
+    legacy = SimpleNamespace(
+        body=SimpleNamespace(
+            joints=list(rotations),
+            rotations=[Quaternion(x=float(q[0]), y=float(q[1]), z=float(q[2]), w=float(q[3])) for q in rotations.values()],
+        ),
+        joint_state=ped.joint_state,
+        model_uri="",
+    )
+    assert ped_angles(legacy)["l_knee"] == pytest.approx(-0.7)

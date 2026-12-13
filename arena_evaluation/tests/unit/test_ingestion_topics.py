@@ -42,7 +42,7 @@ _TOPIC_EXPECTATIONS = [
     ("tf", "/tf", "TFMessage", True, False, 20.0),
     ("tf_static", "/tf_static", "TFMessage", False, True, 20.0),
     ("tf_humans", "/humans/tf", "TFMessage", True, False, 20.0),
-    ("peds", "/arena_peds", "Pedestrians", True, False, 20.0),
+    ("peds", "/arena_peds", "PedestrianFrame", True, False, 20.0),
     ("agent_states", "/agent_states", "AgentFrame", True, False, 20.0),
     ("agent_meta", "/agent_meta", "AgentMeta", False, True, 20.0),
     ("interactions", "/interactions", "InteractionFrame", False, True, 20.0),

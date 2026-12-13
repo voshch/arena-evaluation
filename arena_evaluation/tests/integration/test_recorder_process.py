@@ -5,10 +5,14 @@ import signal
 import subprocess
 import sys
 import time
+import typing
 
 import domain_coordinator
 import pytest
 import yaml
+
+if typing.TYPE_CHECKING:
+    from rclpy.node import Node
 
 NAMESPACE = "/recorder_process_test/env"
 RESET_NAMESPACE = "/recorder_reset_test/env"
@@ -30,6 +34,14 @@ def _private_ros_domain(monkeypatch: pytest.MonkeyPatch) -> collections.abc.Iter
         yield
 
 
+def _latch_fleet(node: "Node", namespace: str) -> None:
+    """Latch an empty robot fleet on the env's state/robots, as every env node does."""
+    from arena_runtime_msgs.msg import RobotFleet
+    from rclpy.qos import DurabilityPolicy, QoSProfile
+
+    node.create_publisher(RobotFleet, f"{namespace}/state/robots", QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)).publish(RobotFleet())
+
+
 def _drive() -> None:
     """Start an episode, publish TICKS clock messages at RATE_HZ, stop the episode."""
     import rclpy
@@ -49,6 +61,7 @@ def _drive() -> None:
         assert response is not None and response.success, response
 
     client = node.create_client(RecordEpisode, f"{NAMESPACE}/start_episode")
+    _latch_fleet(node, NAMESPACE)
     assert client.wait_for_service(timeout_sec=30.0)
     publisher = node.create_publisher(Clock, "/clock", 10)
     deadline = time.monotonic() + 10.0
@@ -83,7 +96,7 @@ def _drive_reset(clock: str) -> None:
     import rclpy
     import rclpy.executors
     from arena_evaluation_msgs.srv import RecordEpisode
-    from arena_people_msgs.msg import Pedestrian, Pedestrians
+    from arena_people_msgs.msg import PedestrianFrame
     from rclpy.qos import DurabilityPolicy, QoSProfile
     from rosgraph_msgs.msg import Clock
     from arena_runtime_msgs.msg import EpisodeRecord
@@ -110,17 +123,18 @@ def _drive_reset(clock: str) -> None:
         clock.publish(message)
 
     def roster(name: str) -> None:
-        peds.publish(Pedestrians(pedestrians=[Pedestrian(name=name)]))
+        peds.publish(PedestrianFrame(name=[name]))
         time.sleep(1.0 / ROSTER_HZ)
 
     client = node.create_client(RecordEpisode, f"{RESET_NAMESPACE}/start_episode")
+    _latch_fleet(node, RESET_NAMESPACE)
     records = node.create_publisher(
         EpisodeRecord,
         f"{RESET_NAMESPACE}/state/episode",
         QoSProfile(depth=20, durability=DurabilityPolicy.TRANSIENT_LOCAL),
     )
     clock = node.create_publisher(Clock, "/clock", 10)
-    peds = node.create_publisher(Pedestrians, f"{RESET_NAMESPACE.rsplit('/', 1)[0]}/arena_peds", 10)
+    peds = node.create_publisher(PedestrianFrame, f"{RESET_NAMESPACE.rsplit('/', 1)[0]}/arena_peds", 10)
 
     record(1, EpisodeRecord.RUNNING)
     record(1, EpisodeRecord.FAILED)
@@ -209,6 +223,7 @@ def _drive_missed() -> None:
         clock.publish(message)
 
     client = node.create_client(RecordEpisode, f"{MISSED_NAMESPACE}/start_episode")
+    _latch_fleet(node, MISSED_NAMESPACE)
     records = node.create_publisher(
         EpisodeRecord,
         f"{MISSED_NAMESPACE}/state/episode",
@@ -328,7 +343,7 @@ def test_recorder_keeps_up_with_a_fast_clock_and_finalizes_on_sigterm(
 
 @pytest.mark.parametrize("clock", ["frozen", "silent"])
 def test_recorder_opens_one_episode_when_the_reset_is_over(tmp_path: pathlib.Path, clock: str) -> None:
-    from arena_people_msgs.msg import Pedestrians
+    from arena_people_msgs.msg import PedestrianFrame
     from arena_runtime_msgs.msg import EpisodeRecord
 
     driver = subprocess.Popen(
@@ -367,11 +382,11 @@ def test_recorder_opens_one_episode_when_the_reset_is_over(tmp_path: pathlib.Pat
     assert metadata["outcome_state"] == 2
     mcap = episodes / "episode_000" / "episode_000.mcap"
     batches = [
-        [ped.name for ped in msg.pedestrians]
+        list(msg.name)
         for msg in _messages(
             mcap,
             f"{RESET_NAMESPACE.rsplit('/', 1)[0]}/arena_peds".strip("/"),
-            Pedestrians,
+            PedestrianFrame,
         )
     ]
     assert len(batches) >= 1, output

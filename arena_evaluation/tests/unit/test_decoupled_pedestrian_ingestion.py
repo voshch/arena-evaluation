@@ -71,7 +71,8 @@ def _robot_context_messages(t_ns: int = 0) -> list[tuple[str, object, int]]:
     ]
 
 
-def test_pedestrians_ingestion_into_arena_peds(tmp_path: pathlib.Path) -> None:
+@pytest.mark.parametrize("wire", ["pedestrians", "frame"])
+def test_pedestrians_ingestion_into_arena_peds(tmp_path: pathlib.Path, wire: str) -> None:
     bag_dir = tmp_path / "arena_peds_bag"
     ped = Pedestrian(
         name="anim_actor",
@@ -96,6 +97,10 @@ def test_pedestrians_ingestion_into_arena_peds(tmp_path: pathlib.Path) -> None:
     )
     peds_msg = Pedestrians(pedestrians=[ped])
     peds_msg.header.frame_id = "map"
+    if wire == "frame":
+        import arena_runtime.humans.wire as wire_module
+
+        peds_msg = wire_module.pedestrian_frame(peds_msg.pedestrians, peds_msg.header)
 
     records: list[tuple[str, object, int]] = [
         *_robot_context_messages(1 * SEC),

@@ -19,11 +19,12 @@ import argparse
 import functools
 import json
 import math
+import numbers
 import pathlib
 import sys
 from collections import defaultdict
-from collections.abc import Callable
-from typing import TYPE_CHECKING
+from collections.abc import Callable, Sequence
+from typing import TYPE_CHECKING, cast
 
 import numpy as np
 from arena_simulation_setup.shared.body import body_to_semantic, load_stance
@@ -31,8 +32,10 @@ from mcap.reader import make_reader
 from mcap_ros2.decoder import DecoderFactory
 
 if TYPE_CHECKING:
-    from arena_people_msgs.msg import Pedestrian
+    from arena_people_msgs.msg import Pedestrian, PedestrianFrame, Pedestrians
     from geometry_msgs.msg import Quaternion
+
+PEDESTRIAN_FRAME_SCHEMA = "arena_people_msgs/msg/PedestrianFrame"
 
 TICK_S = 0.05
 LINKS = ("l_wrist", "r_wrist", "l_elbow", "r_elbow", "head")
@@ -47,8 +50,8 @@ def _messages(mcap_path: pathlib.Path, suffixes: tuple[str, ...]):
         if summary is None:
             raise ValueError(f"{mcap_path} has no summary section")
         topics = [c.topic for c in summary.channels.values() if c.topic.endswith(suffixes)]
-        for _schema, channel, message, ros_msg in reader.iter_decoded_messages(topics=topics):
-            yield channel.topic, message.log_time, ros_msg
+        for schema, channel, message, ros_msg in reader.iter_decoded_messages(topics=topics):
+            yield channel.topic, message.log_time, ros_msg, schema.name if schema is not None else ""
 
 
 _stance = functools.cache(load_stance)
@@ -66,10 +69,72 @@ def ped_angles(ped: Pedestrian) -> dict[str, float]:
         return dict(zip(ped.joint_state.name, ped.joint_state.position, strict=False))
     if not body.joints:
         return dict(zip(ped.joint_state.name, ped.joint_state.position, strict=False))
-    return body_to_semantic(
-        {joint: (q.x, q.y, q.z, q.w) for joint, q in zip(body.joints, body.rotations, strict=True)},
-        _stance(ped.model_uri),
-    )
+    return body_to_semantic(_body_rotations(list(body.joints), body.rotations), _stance(ped.model_uri))
+
+
+def _body_rotations(joints: Sequence[str], rotations: Sequence) -> dict[str, tuple[float, float, float, float]]:
+    if len(rotations) and not isinstance(rotations[0], numbers.Real):
+        return {joint: (q.x, q.y, q.z, q.w) for joint, q in zip(joints, rotations, strict=True)}
+    quaternions = np.asarray(rotations, dtype=np.float64).reshape(-1, 4)
+    return {joint: (q[0], q[1], q[2], q[3]) for joint, q in zip(joints, quaternions.tolist(), strict=True) if not math.isnan(q[0])}
+
+
+def frame_rows(frame: PedestrianFrame) -> list[tuple]:
+    """Per ped of one frame: id, joint angles, animation state, linear x and y, x, y, yaw and gesture channels."""
+    n = len(frame.id)
+    joints = list(frame.joints)
+    model_uri, driven_name = list(frame.model_uri), list(frame.driven_name)
+    slot, clip, hand, override = list(frame.gesture_slot), list(frame.gesture_clip), list(frame.gesture_hand), list(frame.gesture_render_pose_override)
+    rotations = np.asarray(frame.body_rotations, dtype=np.float32).reshape(n, len(joints), 4)
+    position = np.asarray(frame.position, dtype=np.float64).reshape(n, 3).tolist()
+    orientation = np.asarray(frame.orientation, dtype=np.float64).reshape(n, 4).tolist()
+    linear = np.asarray(frame.linear, dtype=np.float64).reshape(n, 3).tolist()
+    offsets = np.asarray(frame.driven_offset, dtype=np.int64)
+    gesture_ped = np.asarray(frame.gesture_ped, dtype=np.int64)
+    gesture_at = np.asarray(frame.gesture_at, dtype=np.float64).reshape(-1, 3)
+    animation_state = np.frombuffer(frame.animation_state, dtype=np.uint8) if isinstance(frame.animation_state, (bytes, bytearray)) else np.asarray(frame.animation_state, dtype=np.uint8)
+    rows = []
+    for i in range(n):
+        if joints and not np.isnan(rotations[i]).all():
+            angles = body_to_semantic(_body_rotations(joints, rotations[i].ravel()), _stance(model_uri[i]))
+        else:
+            lo, hi = offsets[i], offsets[i + 1]
+            angles = dict(zip(driven_name[lo:hi], np.asarray(frame.driven_position, dtype=np.float64)[lo:hi].tolist(), strict=True))
+        channels = tuple(
+            (
+                slot[k],
+                tuple(gesture_at[k].tolist()),
+                clip[k],
+                hand[k],
+                bool(override[k]),
+            )
+            for k in np.flatnonzero(gesture_ped == i).tolist()
+        )
+        qx, qy, qz, qw = orientation[i]
+        yaw = math.atan2(2.0 * (qw * qz + qx * qy), 1.0 - 2.0 * (qy * qy + qz * qz))
+        rows.append((int(frame.id[i]), angles, int(animation_state[i]), linear[i][0], linear[i][1], position[i][0], position[i][1], yaw, channels))
+    return rows
+
+
+def ped_rows(msg: object, schema_name: str) -> list[tuple]:
+    """Per ped of one arena_peds message of either generation, see frame_rows."""
+    if schema_name == PEDESTRIAN_FRAME_SCHEMA:
+        return frame_rows(cast("PedestrianFrame", msg))
+    rows = []
+    for p in cast("Pedestrians", msg).pedestrians:
+        yaw = _yaw(p.pose.orientation)
+        channels = tuple(
+            (
+                g.slot,
+                (g.at.x, g.at.y, g.at.z),
+                g.clip,
+                g.hand,
+                bool(g.render_pose_override),
+            )
+            for g in p.gestures
+        )
+        rows.append((int(p.id), ped_angles(p), int(p.animation_state), p.twist.linear.x, p.twist.linear.y, p.pose.position.x, p.pose.position.y, yaw, channels))
+    return rows
 
 
 def episode_tracks(
@@ -79,33 +144,13 @@ def episode_tracks(
     joints: dict[int, list] = defaultdict(list)
     anim: dict[int, list] = defaultdict(list)
     inputs: dict[int, list] = defaultdict(list)
-    for topic, t_ns, msg in _messages(mcap_path, ("/arena_peds", "/animation_states")):
+    for topic, t_ns, msg, schema_name in _messages(mcap_path, ("/arena_peds", "/animation_states")):
         t = t_ns / 1e9
         if topic.endswith("/arena_peds"):
-            for p in msg.pedestrians:
-                angles = ped_angles(p)
+            for pid, angles, state, vx, vy, x, y, yaw, channels in ped_rows(msg, schema_name):
                 if angles:
-                    joints[int(p.id)].append((t, angles))
-                yaw = _yaw(p.pose.orientation)
-                channels = tuple(
-                    (
-                        g.slot,
-                        (g.at.x, g.at.y, g.at.z),
-                        g.clip,
-                        g.hand,
-                        bool(g.render_pose_override),
-                    )
-                    for g in p.gestures
-                )
-                inputs[int(p.id)].append(
-                    (
-                        t,
-                        int(p.animation_state),
-                        p.twist.linear.x * math.cos(yaw) + p.twist.linear.y * math.sin(yaw),
-                        (p.pose.position.x, p.pose.position.y, yaw),
-                        channels,
-                    )
-                )
+                    joints[pid].append((t, angles))
+                inputs[pid].append((t, state, vx * math.cos(yaw) + vy * math.sin(yaw), (x, y, yaw), channels))
         else:
             for p in msg.peds:
                 keys = frozenset((s.slot, s.animation, s.phase) for s in p.slots)

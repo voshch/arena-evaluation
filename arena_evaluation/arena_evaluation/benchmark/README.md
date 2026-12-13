@@ -122,6 +122,12 @@ A shutdown that hangs exits at 81 s with a stack dump on stderr.
 requested, whatever the episode outcomes were. It is the wedge check behind
 `arena planners test --preflight`.
 
+A run first fetches the assets its cells' worlds and scenarios reference and the models a
+stage's `config` names (`random`'s `dynamic`, `static` and `interactive`), so their download
+counts against no spawn budget and no `env.bootstrap_timeout`. A mode's own default models
+download during the spawn. When a fetch fails the run goes on, names the world again ahead of
+the preflight verdict, and `runner.log` lists the missing assets.
+
 `--spawn-budget` (default 600s) caps how long a single env spawn is allowed to run before
 the runner gives up, on top of the inactivity heuristic: a spawn fails after 120s without a
 substantive line in this runner's own runtime output or in the log of the env it spawned

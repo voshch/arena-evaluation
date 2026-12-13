@@ -36,6 +36,7 @@ from arena_runtime.env.task_layer import (
 from arena_runtime_msgs.msg import EnvRecord, EpisodeRecord
 from arena_runtime_msgs.srv import QueueEpisode
 from arena_simulation_setup.tree import ResolverVerdict
+from arena_simulation_setup.tree.World import WorldIdentifier
 from rcl_interfaces.msg import Parameter, ParameterType, ParameterValue
 from rclpy.qos import QoSDurabilityPolicy, QoSProfile, QoSReliabilityPolicy
 
@@ -50,6 +51,8 @@ from .tree import ContestIdentifier, SuiteIdentifier
 
 STATE_TOPIC = "/arena/benchmark/state"
 PREPARED = "benchmark: prepared run_id="
+_SCENARIO_MODE = "scenario"
+_MODEL_FLAGS = {"dynamic": "--human", "static": "--object", "interactive": "--object"}
 SIM_STATE_TOPIC = "/arena/state/sim"
 ARENA_NODE_FQN = "/arena"
 
@@ -491,9 +494,26 @@ def stage_params(stage_config: dict, modes: TaskModes, namespaces: dict[str, dic
             namespace = namespace_by_mode.get(mode)
             if namespace is None or not isinstance(block, dict):
                 continue
-            patched = {key: pathlib.Path(value).stem if mode == "scenario" and key == "file" and isinstance(value, str) else value for key, value in block.items()}
+            patched = {key: pathlib.Path(value).stem if mode == _SCENARIO_MODE and key == "file" and isinstance(value, str) else value for key, value in block.items()}
             out.update((param.name, param) for param in _walk_dict(patched, namespace))
     return list(out.values())
+
+
+def preload_targets(stages: typing.Iterable[Suite.Stage]) -> dict[str, list[str]]:
+    """The preload_world flags of the scenarios the stages play and the models their modes' settings name, by world."""
+    targets: dict[str, dict[tuple[str, str], None]] = {}
+    for stage in stages:
+        wanted = targets.setdefault(WorldIdentifier.split_filter(stage.map)[0], {})
+        for mode in sorted({mode for names in stage.modes.values() for mode in names.split(",")}):
+            block = (stage.config or {}).get(mode)
+            block = block if isinstance(block, dict) else {}
+            if mode == _SCENARIO_MODE:
+                wanted["--scenario", pathlib.Path(str(block.get("file", "default"))).stem] = None
+            for kind, flag in _MODEL_FLAGS.items():
+                group = block.get(kind)
+                if isinstance(group, dict) and group.get("max") != 0:
+                    wanted.update(((flag, str(model)), None) for model in group.get("models") or ())
+    return {world: [*(() if any(flag == "--scenario" for flag, _ in wanted) else ("--no-scenarios",)), *(part for pair in wanted for part in pair)] for world, wanted in targets.items()}
 
 
 def _human_params(stage_config: dict) -> list[Parameter]:
