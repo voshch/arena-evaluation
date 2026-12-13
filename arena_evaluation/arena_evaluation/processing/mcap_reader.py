@@ -203,13 +203,7 @@ def _recorder(attribute: str) -> Handler:
 
 def _frame(table: str) -> Handler:
     """Route an agent frame to a pedestrian table."""
-
-    def route(ingest: _Ingest, _topic: str, envelope: Envelope) -> None:
-        ingest._pedestrians.record_frame(table, envelope)
-        if table == ARENA_TABLE and envelope.ref is not None:
-            ingest._pedestrian_refs.update(RobotRef(env_id=envelope.ref.env_id, robot_id=f"{envelope.ref.env_id}_{ped.name.rsplit('/', 1)[-1]}") for ped in envelope.body.pedestrians)
-
-    return route
+    return lambda ingest, _topic, envelope: ingest._pedestrians.record_frame(table, envelope)
 
 
 def _grid(kind: str) -> Handler:
@@ -357,7 +351,6 @@ class _Ingest:
         self._environment = environment
         self._base_frames = base_frames
         self._warned_topics: set[str] = set()
-        self._pedestrian_refs: set[RobotRef] = set()
         self._kinematics = tracks.KinematicsRecorder(sink)
         self._pedestrians = PedestrianRecorder(sink)
         self._scans = sensors.ScanRecorder(sink)
@@ -395,7 +388,6 @@ class _Ingest:
         return self._pedestrians.frames()
 
     def finish(self) -> None:
-        self._kinematics.discard_poses(self._pedestrian_refs)
         self._kinematics.finalize(self._pedestrians.names())
         self._schedules.write(self._sink)
         self._sink.close()
