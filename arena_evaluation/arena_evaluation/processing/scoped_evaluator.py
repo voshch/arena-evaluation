@@ -72,7 +72,7 @@ _GENERIC_PROVENANCE_KINDS: Final[tuple[str, ...]] = (
 )
 
 ROBOT_POWER_TOPIC: Final[str] = "robot_power"
-CONTACT_PRE_WINDOW_S: Final[float] = 0.5
+CONTACT_PRE_WINDOW_S: Final[float] = 1.0
 CONTACT_POST_WINDOW_S: Final[float] = 0.5
 _ENV_PREFIX: Final[re.Pattern[str]] = re.compile(r"^env_[0-9]+_")
 _ROBOT_NAMESPACE: Final[re.Pattern[str]] = re.compile(r"^env_[0-9]+[_/]")

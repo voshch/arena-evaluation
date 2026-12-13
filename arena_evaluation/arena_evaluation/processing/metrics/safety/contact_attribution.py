@@ -48,7 +48,7 @@ TRACKED_KINDS: Final[frozenset[str]] = frozenset({PEDESTRIAN_KIND, ROBOT_KIND})
 PEDESTRIAN_KIND_PATTERN: Final[str] = "ped|human"
 ROBOT_COLLISION_CONTACTS_TOPIC: Final[str] = "robot_collision_contacts"
 ROBOT_COLLISION_EVENTS_TOPIC: Final[str] = "robot_collision_events"
-PRE_CONTACT_WINDOW_S: Final[float] = 0.5
+PRE_CONTACT_WINDOW_S: Final[float] = 1.0
 POST_CONTACT_WINDOW_S: Final[float] = 0.5
 #: Wall-clock gap, seconds, that still merges two recorded contact samples of the same target into one contact.
 CONTACT_MERGE_GAP_S: Final[float] = 0.25
@@ -76,14 +76,14 @@ V_CLOSE_ROBOT = _metric(
     pl.Float64,
     MetricScope.CONTACT,
     "m/s",
-    "Mean part of the robot's velocity pointing at the other body along the line of sight over the 0.5 s before contact; positive when the robot closes in.",
+    "Mean part of the robot's velocity pointing at the other body along the line of sight over the 1.0 s before contact; positive when the robot closes in.",
 )
 V_CLOSE_TARGET = _metric(
     "v_close_target_mps",
     pl.Float64,
     MetricScope.CONTACT,
     "m/s",
-    "Mean part of the other body's velocity pointing at the robot along the line of sight over the 0.5 s before contact; positive when the other body closes in.",
+    "Mean part of the other body's velocity pointing at the robot along the line of sight over the 1.0 s before contact; positive when the other body closes in.",
 )
 V_ROBOT_IMPACT = _metric(
     "v_robot_impact_mps",
@@ -111,7 +111,7 @@ FREEZE_CLEARANCE = _metric(
     pl.Float64,
     MetricScope.CONTACT,
     "m",
-    "Closest approach of the pedestrian's recorded path to the robot frozen at t0 minus the pre-contact window, over [t0 - pre, t0 + post] (0.5 s each by default), minus both body radii; zero or negative means the contact would have happened anyway.",
+    "Closest approach of the pedestrian's recorded path to the robot frozen at t0 minus the pre-contact window, over [t0 - pre, t0 + post] (1.0 s before, 0.5 s after by default), minus both body radii; zero or negative means the contact would have happened anyway.",
 )
 CONTACT_COUNT = _metric(
     "contact_count",

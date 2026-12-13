@@ -210,7 +210,7 @@ def test_golden_2_robot_drives_into_a_standing_pedestrian() -> None:
     assert record.v_close_target_mps == pytest.approx(0.0, abs=1e-9)
     assert record.robot_closing_share == pytest.approx(1.0, abs=1e-9)
     assert record.target_closing_share == pytest.approx(0.0, abs=1e-9)
-    assert record.freeze_clearance_m == pytest.approx(0.8, abs=1e-6)
+    assert record.freeze_clearance_m == pytest.approx(1.4, abs=1e-6)
     assert record.freeze_clearance_m > 0.0
 
 
