@@ -94,6 +94,7 @@ if typing.TYPE_CHECKING:
         _suite: Suite
         _contest: Contest
         _simulator: str | None
+        _physics: str | None
         _suite_bundle_dir: pathlib.Path | None
         _scale_episodes: float
         _env_n: int
@@ -1171,6 +1172,8 @@ class _RunnerExecMixin(_RunnerExecHost):
             ("local_planner", local_planner),
             ("inter_planner", inter_planner),
             ("robot", step.robot),
+            ("sim", self._simulator or ""),
+            ("sim.physics", self._physics or ""),
         )
         arguments = [
             "run",
@@ -1341,6 +1344,7 @@ class _RunnerExecMixin(_RunnerExecHost):
         message.suite = self._suite.name
         message.contest = self._contest.name
         message.simulator = self._simulator or ""
+        message.physics = self._physics or ""
         message.env_n = self._env_n
         message.headless = self._headless
         message.steps_total = steps_total

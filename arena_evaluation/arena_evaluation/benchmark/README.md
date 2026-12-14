@@ -33,6 +33,14 @@ arena evaluation benchmark                     # Launch a benchmark campaign
 
 The runner takes a suite (ordered stages) and a contest (planner lineup). It creates a step grid as the Cartesian product of contestants and stages, groups consecutive steps by `(contestant, robot, simulator)`, and spawns one environment per group.
 
+Every env gets `sim` (default `default_sim()`) and `sim.physics` (default the
+simulator's own physics, `default_physics(sim)`, MuJoCo under `sim:=isaac`). The
+manifest stores `physics` beside `simulator`, and a resume restores both, `physics`
+from the manifest, else its `launch_args["sim.physics"]`, else the simulator.
+`arena evaluation status`, the dashboard's `run_status` and `BenchmarkState` show
+`physics` next to `simulator`, and `arena evaluation list` and the mcp
+`evaluation_runs` carry it as a `physics` column.
+
 For each group:
 1. Calls `/arena/spawn_env` with launch arguments derived from the first step.
 2. Waits for environment registration on `/arena/state/envs`.
@@ -260,7 +268,9 @@ Run ID format: `{YYYYMMDD-HHMMSS}-{suite}-{contest}`, `{YYYYMMDD-HHMMSS}-{lane}-
 
 ## Shared Runs
 
-`--lanes N` starts one runner per lane on the same run dir. Lanes claim env blocks so each runs once, and fold their files into `progress.csv` and `.benchmark_state.json`:
+`--lanes N` starts one runner per lane on the same run dir, each pinned to its own CPUs: `--lane-cpus auto` (default) gives each lane whole L3 caches dealt round robin when there are fewer lanes than caches, else spreads the lanes round robin over the L3 caches, each with a contiguous share of its cache's cores and their SMT siblings, leaves out the CPUs another live `--lanes` run holds, and the lane shell pins itself with `taskset` before it starts the runner. `--lane-cpus <cpus>/<cpus>/...` gives one CPU list per lane (`0-3/8-11`), `--lane-cpus off` leaves the lanes unpinned. The run prints `lanes: <fork> on CPUs <list>` per lane and each runner prints the affinity it got.
+
+Lanes claim env blocks so each runs once, and fold their files into `progress.csv` and `.benchmark_state.json`:
 
 ```
 <run_id>/

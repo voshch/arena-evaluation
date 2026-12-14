@@ -183,6 +183,7 @@ def _install_watch_stubs(monkeypatch) -> types.SimpleNamespace:
         msg.suite = "suite_x"
         msg.contest = "contest_y"
         msg.simulator = "gazebo"
+        msg.physics = "mujoco"
         msg.env_n = 2
         msg.headless = True
         msg.steps_total = 4
@@ -210,6 +211,7 @@ def test_cmd_status_watch_stubbed(tmp_path: pathlib.Path, capsys, monkeypatch):
     assert rc == 0
     assert "run: r1" in out
     assert "suite/contest: suite_x/contest_y" in out
+    assert "simulator: gazebo    physics: mujoco" in out
     assert "steps: 4" in out
     assert "p/s1" in out  # active_keys rendered
 

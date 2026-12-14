@@ -102,6 +102,7 @@ def _drive(
             suite,
             contest,
             simulator=None,
+            physics=None,
             scale_episodes=1.0,
             env_n=1,
             run_id="run",

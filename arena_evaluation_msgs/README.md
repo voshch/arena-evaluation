@@ -15,6 +15,7 @@ Published on `/arena/benchmark/state` (TRANSIENT_LOCAL, RELIABLE). Carries live 
 | `suite` | `string` | Suite name |
 | `contest` | `string` | Contest name |
 | `simulator` | `string` | Simulator name (empty when `--sim` not given) |
+| `physics` | `string` | Simulator that runs the physics |
 | `env_n` | `uint32` | Parallel env cap |
 | `headless` | `bool` | Headless flag |
 | `steps_total` | `uint32` | Total steps in grid |
