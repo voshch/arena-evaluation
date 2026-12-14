@@ -27,6 +27,8 @@ class LockstepSummary:
     ticks: int = 0
     beats: int = 0
     beats_due: int = 0
+    # whether a GoTo goal was active, True when unknown
+    goal: bool = True
 
     @property
     def beat_channels(self) -> tuple[str, ...]:
@@ -40,9 +42,11 @@ class LockstepSummary:
     def verdict(self) -> str:
         if not self.active:
             return "inactive"
-        if self.max_stall_s >= STALL_FAIL_S or not self.beat_seen or self.ticks == 0 or self.beats == 0:
+        if self.max_stall_s >= STALL_FAIL_S or self.ticks == 0:
             return "fail"
-        return "pass"
+        if self.beat_seen and self.beats > 0:
+            return "pass"
+        return "fail" if self.goal or self.beats_due > 0 else "idle"
 
     def merge(self, other: LockstepSummary) -> LockstepSummary:
         rtfs = [r for r in (self.rtf, other.rtf) if r > 0.0]
@@ -57,6 +61,7 @@ class LockstepSummary:
             ticks=self.ticks + other.ticks,
             beats=self.beats + other.beats,
             beats_due=self.beats_due + other.beats_due,
+            goal=self.goal or other.goal,
         )
 
     def short(self) -> str:
@@ -79,6 +84,7 @@ class LockstepSummary:
             ticks=int(d.get("ticks", 0)),
             beats=int(d.get("beats", 0)),
             beats_due=int(d.get("beats_due", 0)),
+            goal=bool(d.get("goal", True)),
         )
 
 

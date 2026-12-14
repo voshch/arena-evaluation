@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import collections
 import contextlib
+import dataclasses
 import datetime
 import logging
 import os
@@ -926,11 +927,13 @@ class _RunnerExecMixin(_RunnerExecHost):
         record = self._env_records.get(env_id)
         env_fqn = record.fqn if record is not None else ""
 
-        def _fold_window() -> LockstepSummary | None:
+        def _fold_window(rec: EpisodeRecord | None = None) -> LockstepSummary | None:
             nonlocal lockstep
             if not window:
                 return None
             summary = self._lockstep.close(window.pop(), time.time())
+            if rec is not None:
+                summary = dataclasses.replace(summary, goal=rec.goal_dist_start > 0.0)
             lockstep = summary if lockstep is None else lockstep.merge(summary)
             return summary
 
@@ -1074,7 +1077,7 @@ class _RunnerExecMixin(_RunnerExecHost):
                     EpisodeRecord.FATAL,
                 ):
                     await self._stop_recording(env_id, episode_id, rec)
-                ep_lockstep = _fold_window()
+                ep_lockstep = _fold_window(rec)
                 self._append_progress(
                     step,
                     env_id,
