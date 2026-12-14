@@ -28,7 +28,7 @@ from arena_runtime_msgs.msg import (
     LockstepStatus,
     SimState,
 )
-from arena_runtime_msgs.srv import DespawnEnv, QueueEpisode, SpawnEnv
+from arena_runtime_msgs.srv import DespawnEnv, LifecycleHold, QueueEpisode, SpawnEnv
 from rcl_interfaces.msg import Parameter, ParameterType, ParameterValue
 from rcl_interfaces.srv import GetParameters, SetParameters
 from rclpy.action.client import ClientGoalHandle
@@ -371,11 +371,49 @@ class _RunnerEnvMixin(_RunnerHost):
             return
         triggered.add(msg.episode_id)
         _log.info(f"[env {env_id}] signalling recorder to start episode {msg.episode_id}")
-        request = RecordEpisode.Request()
-        request.command = RecordEpisode.Request.COMMAND_START
-        request.episode_id = msg.episode_id
-        future = recorder.client.call_async(request)
-        future.add_done_callback(lambda completed, episode_id=msg.episode_id: self._recorder_started(env_id, episode_id, completed))
+        self.event_loop.call_soon_threadsafe(lambda eid=env_id, ep=msg.episode_id: self.event_loop.create_task(self._start_recorder_and_release(eid, ep)))
+
+    async def _start_recorder_and_release(self, env_id: int, episode_id: int) -> None:
+        recorder = self._recorder_clients.get(env_id)
+        try:
+            if recorder is None:
+                return
+            request = RecordEpisode.Request()
+            request.command = RecordEpisode.Request.COMMAND_START
+            request.episode_id = episode_id
+            response = await asyncio.wait_for(recorder.call_timeout(request, timeout_sec=5.0), timeout=6.0)
+            if response is None:
+                _log.warning(f"[env {env_id}] recorder start_episode({episode_id}) timed out")
+            else:
+                _log.info(f"[env {env_id}] recorder confirmed start of episode {episode_id}")
+        except Exception as exc:
+            _log.warning(f"[env {env_id}] recorder start_episode({episode_id}) failed: {exc}")
+        finally:
+            await self._release_recorder_hold(env_id)
+
+    async def _acquire_recorder_hold(self, env_id: int) -> None:
+        if env_id in self._recorder_held:
+            return
+        self._recorder_held.add(env_id)
+        req = LifecycleHold.Request(
+            action=LifecycleHold.Request.ACQUIRE,
+            caller_id=self.get_fully_qualified_name(),
+            reason=f"recorder_{env_id}",
+        )
+        with contextlib.suppress(Exception):
+            await asyncio.wait_for(self._hold_client.call_timeout(req, timeout_sec=5.0), timeout=6.0)
+
+    async def _release_recorder_hold(self, env_id: int) -> None:
+        if env_id not in self._recorder_held:
+            return
+        self._recorder_held.discard(env_id)
+        req = LifecycleHold.Request(
+            action=LifecycleHold.Request.RELEASE,
+            caller_id=self.get_fully_qualified_name(),
+            reason=f"recorder_{env_id}",
+        )
+        with contextlib.suppress(Exception):
+            await asyncio.wait_for(self._hold_client.call_timeout(req, timeout_sec=5.0), timeout=6.0)
 
     def _recorder_started(self, env_id: int, episode_id: int, future: Future) -> None:
         error = future.exception()
@@ -383,6 +421,7 @@ class _RunnerEnvMixin(_RunnerHost):
             _log.warning(f"[env {env_id}] recorder start_episode({episode_id}) failed: {error}")
         else:
             _log.info(f"[env {env_id}] recorder confirmed start of episode {episode_id}")
+        self.event_loop.call_soon_threadsafe(lambda: self.event_loop.create_task(self._release_recorder_hold(env_id)))
 
     async def _setup_env_clients(self, env_id: int, env_ns_root: str, robot_name: str) -> None:
         """Create per-env action client, queue_episode client, and subscriptions. Idempotent."""
@@ -978,6 +1017,7 @@ class _RunnerExecMixin(_RunnerExecHost):
                 self._lockstep.open(window[-1], time.time(), env=env_fqn)
                 ep_started_sim = self.sim_time.to_seconds()
                 ep_started_wall = time.time()
+                await self._acquire_recorder_hold(env_id)
                 try:
                     goal_handle = await self._await_alive(
                         asyncio.wait_for(ac.send_goal(goal), timeout=15.0),
@@ -985,6 +1025,7 @@ class _RunnerExecMixin(_RunnerExecHost):
                         what=f"run_episode goal on env {env_id}",
                     )
                 except TimeoutError:
+                    await self._release_recorder_hold(env_id)
                     _log.error(f"[{ep_idx + 1}/{step.episodes}] {step.key} env={env_id} send_goal timed out after 15s; abandoning env")
                     return _result(
                         "failed",
@@ -992,14 +1033,19 @@ class _RunnerExecMixin(_RunnerExecHost):
                         f"send_goal timed out after 15s on env {env_id}",
                     )
                 except (_SimDied, _EnvDied, asyncio.CancelledError):
+                    await self._release_recorder_hold(env_id)
                     raise
                 except Exception as exc:
+                    await self._release_recorder_hold(env_id)
                     _log.error(f"[{ep_idx + 1}/{step.episodes}] {step.key} env={env_id} goal rejected ({exc}); env action server is wedged, abandoning env")
                     return _result(
                         "failed",
                         StepErrorKind.ENV_SETUP,
                         f"run_episode goal rejected: {exc}",
                     )
+                except BaseException:
+                    await self._release_recorder_hold(env_id)
+                    raise
                 try:
                     result_obj = await self._await_episode_result(ac, goal_handle, env_id)
                 except _SimStalled:
@@ -1029,6 +1075,7 @@ class _RunnerExecMixin(_RunnerExecHost):
                     _fold_window()
                     continue
                 ep_ended_sim = self.sim_time.to_seconds()
+                await self._release_recorder_hold(env_id)
                 sim_s += ep_ended_sim - ep_started_sim
                 ep_ended_wall = time.time()
                 result: RunEpisode.Result = result_obj.result
