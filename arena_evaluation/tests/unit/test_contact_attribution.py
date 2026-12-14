@@ -210,8 +210,29 @@ def test_golden_2_robot_drives_into_a_standing_pedestrian() -> None:
     assert record.v_close_target_mps == pytest.approx(0.0, abs=1e-9)
     assert record.robot_closing_share == pytest.approx(1.0, abs=1e-9)
     assert record.target_closing_share == pytest.approx(0.0, abs=1e-9)
-    assert record.freeze_clearance_m == pytest.approx(0.8, abs=1e-6)
+    assert record.freeze_clearance_m == pytest.approx(1.4, abs=1e-6)
     assert record.freeze_clearance_m > 0.0
+
+
+def test_closing_speeds_use_the_last_half_second_and_the_freeze_the_last_second() -> None:
+    t_s = _grid()
+    robot_vx = np.where(t_s < 0.5, 0.4, 1.2)
+    robot_x = np.where(t_s < 0.5, 0.4 * t_s, 0.2 + 1.2 * (t_s - 0.5))
+    episode = _scene(
+        t_s,
+        robot_x,
+        robot_vx,
+        ped=("Pedestrian_5", np.full_like(t_s, 2.0), np.zeros_like(t_s)),
+        contacts=[_hit(SECOND_NS, "env_0/Pedestrian_5", 2.0)],
+    )
+
+    record = _calculator().attribute_all_contacts(episode)[0]
+    wide = _calculator({"pre_contact_window_s": 1.0, "freeze_window_s": 0.5}).attribute_all_contacts(episode)[0]
+
+    assert record.v_close_robot_mps == pytest.approx(1.2, abs=1e-6)
+    assert record.freeze_clearance_m == pytest.approx(2.0 - ROBOT_RADIUS_M - PED_RADIUS_M, abs=1e-6)
+    assert wide.v_close_robot_mps < 1.0
+    assert wide.freeze_clearance_m == pytest.approx(1.8 - ROBOT_RADIUS_M - PED_RADIUS_M, abs=1e-6)
 
 
 def test_golden_4_a_wall_has_a_full_robot_share_and_no_freeze_clearance() -> None:
