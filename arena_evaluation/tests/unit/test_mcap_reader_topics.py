@@ -286,7 +286,7 @@ def _every_topic_bag(path: pathlib.Path) -> pathlib.Path:
         "twist": {"twist": {}},
     }
     pedestrian = {
-        "name": "alice",
+        "name": "env_0/alice",
         "id": 0,
         "pose": {
             "position": {"x": 3.0, "y": 4.0, "z": 0.0},
@@ -751,7 +751,7 @@ def test_arena_peds_win_over_engine_agent_states(
             "t_ns": 2 * SEC,
             "env_id": "env_0",
             "ped_id": "Pedestrian_0",
-            "ped_name": "alice",
+            "ped_name": "env_0/alice",
             "x": 3.0,
             "y": 4.0,
             "yaw": pytest.approx(math.pi / 2),
