@@ -253,7 +253,9 @@ exactly once per due tick. When any step ran under lockstep the run ends with a
 report table, and `--lockstep-verdict` turns a `fail` row into exit code 3. A
 row fails when a stall reaches 5 s, no tick was gated, or no `nav/`/`planner/`
 beat registered for the contestant or delivered a heartbeat, i.e. the run froze
-or the planner never engaged the gate.
+or the planner never engaged the gate. A row without a heartbeat is `idle`
+instead, which is no failure, when no beat was due and no episode had a GoTo
+goal, since nav2 beats only while it drives the robot.
 
 Suite and contest are both built inline by the `arena` CLI
 (`arena_cli/features/planners.py`), so nothing here defines them: bridge planners become

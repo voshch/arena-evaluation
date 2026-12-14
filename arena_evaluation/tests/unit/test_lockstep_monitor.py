@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 from types import SimpleNamespace
 
 import pytest
@@ -105,6 +106,38 @@ def test_no_beat_fails_and_inactive_is_not_a_verdict() -> None:
     idle.observe(_status(active=False, channels=()), 1.0)
     assert idle.close("b", 2.0).verdict == "inactive"
     assert LockstepSummary().verdict == "inactive"
+
+
+@pytest.mark.parametrize("channels", [("engine", "nav/jackal"), ("engine",)])
+def test_a_robot_without_a_goal_that_never_beat_is_idle(channels: tuple[str, ...]) -> None:
+    s = LockstepSummary(active=True, channels=channels, ticks=320, goal=False)
+    assert s.verdict == "idle"
+    assert dataclasses.replace(s, max_stall_s=STALL_FAIL_S).verdict == "fail"
+    assert dataclasses.replace(s, ticks=0).verdict == "fail"
+
+
+def test_a_robot_with_a_goal_that_never_beat_fails() -> None:
+    s = LockstepSummary(active=True, channels=("engine", "nav/jackal"), ticks=320, goal=True)
+    assert s.verdict == "fail"
+    assert dataclasses.replace(s, channels=("engine",)).verdict == "fail"
+    assert dataclasses.replace(s, beats=9, beats_due=10).verdict == "pass"
+
+
+def test_a_due_beat_that_never_came_fails_without_a_goal() -> None:
+    assert LockstepSummary(active=True, channels=("nav/jackal",), ticks=368, beats_due=5, goal=False).verdict == "fail"
+
+
+def test_one_episode_with_a_goal_decides_for_the_step() -> None:
+    idle = LockstepSummary(active=True, channels=("engine",), ticks=10, goal=False)
+    assert idle.merge(idle).verdict == "idle"
+    assert idle.merge(dataclasses.replace(idle, goal=True)).verdict == "fail"
+
+
+def test_a_summary_saved_without_the_goal_field_keeps_failing() -> None:
+    saved = LockstepSummary(active=True, channels=("engine",), ticks=10, goal=False).to_dict()
+    assert LockstepSummary.from_dict(saved).verdict == "idle"
+    del saved["goal"]
+    assert LockstepSummary.from_dict(saved).verdict == "fail"
 
 
 def test_stall_just_under_threshold_passes() -> None:
