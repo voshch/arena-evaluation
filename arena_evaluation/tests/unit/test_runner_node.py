@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import pathlib
 import subprocess
+import threading
 import time
 import typing
 
@@ -30,7 +31,8 @@ from arena_runtime_msgs.msg import (  # noqa: E402
 from rcl_interfaces.srv import GetParameters, SetParameters  # noqa: E402
 from arena_runtime_msgs.action import RunEpisode  # noqa: E402
 from arena_runtime_msgs.msg import EpisodeRecord  # noqa: E402
-from arena_runtime_msgs.srv import QueueEpisode  # noqa: E402
+from arena_runtime_msgs.srv import LifecycleHold, QueueEpisode  # noqa: E402
+from rclpy.executors import SingleThreadedExecutor  # noqa: E402
 
 T = typing.TypeVar("T")
 
@@ -128,6 +130,58 @@ def _dead(reason: str, sec: int = 0) -> SimState:
     return msg
 
 
+class _HoldServer:
+    """The runtime's hold service on its own node, leaving the first `unanswered` releases without a timely reply."""
+
+    def __init__(self, runner: BenchmarkRunner, unanswered: int = 0) -> None:
+        self.holds: set[tuple[str, str]] = set()
+        self.acquired = 0
+        self.releases = 0
+        self._unanswered = unanswered
+        self._node = rclpy.create_node("hold_server")
+        self._node.create_service(LifecycleHold, "/arena/sim_lifecycle/hold", self._on_hold)
+        self._executors = []
+        for node in (self._node, runner):
+            executor = SingleThreadedExecutor()
+            executor.add_node(node)
+            self._executors.append(executor)
+        self._threads = [threading.Thread(target=executor.spin, daemon=True) for executor in self._executors]
+        for thread in self._threads:
+            thread.start()
+
+    def _on_hold(self, request: LifecycleHold.Request, response: LifecycleHold.Response) -> LifecycleHold.Response:
+        key = (request.caller_id, request.reason)
+        if request.action == LifecycleHold.Request.ACQUIRE:
+            self.acquired += 1
+            self.holds.add(key)
+        else:
+            self.releases += 1
+            if self.releases <= self._unanswered:
+                time.sleep(5.5)
+            else:
+                self.holds.discard(key)
+        response.paused = bool(self.holds)
+        response.hold_count = len(self.holds)
+        return response
+
+    async def ready(self, runner: BenchmarkRunner) -> None:
+        async with asyncio.timeout(10.0):
+            while not runner._hold_client.client.service_is_ready():
+                await asyncio.sleep(0.05)
+
+    async def held(self) -> None:
+        async with asyncio.timeout(10.0):
+            while not self.holds:
+                await asyncio.sleep(0.05)
+
+    def close(self) -> None:
+        for executor in self._executors:
+            executor.shutdown()
+        for thread in self._threads:
+            thread.join(timeout=5.0)
+        self._node.destroy_node()
+
+
 async def _settle() -> None:
     for _ in range(5):
         await asyncio.sleep(0)
@@ -205,9 +259,11 @@ def test_only_foreign_holders_count_as_env_holds(tmp_path: pathlib.Path):
             )
         )
         seen.append(runner._env_holds)
+        runner._on_holders(HoldRegistry(holds=[HoldEntry(caller_id=runner.get_fully_qualified_name(), reason="recorder_0", count=1)]))
+        seen.append(runner._env_holds)
         return seen
 
-    assert _drive(tmp_path, body) == [False, True]
+    assert _drive(tmp_path, body) == [False, True, False]
 
 
 def test_lockstep_status_reaches_the_monitor(tmp_path: pathlib.Path):
@@ -445,6 +501,29 @@ def test_env_vanishing_before_the_episode_goal_is_accepted_fails_the_step(
     ) == ("failed", StepErrorKind.ENV_SETUP, 0, 0, 2)
     assert "run_episode goal on env 3" in res.error_detail
     assert res.lockstep is not None
+
+
+@pytest.mark.parametrize("unanswered", [0, 1])
+def test_env_vanishing_before_its_recorder_starts_releases_the_recorder_hold(tmp_path: pathlib.Path, unanswered: int):
+    async def body(runner: BenchmarkRunner) -> tuple[StepResult, int, set[tuple[str, str]], set[int], bool]:
+        server = _HoldServer(runner, unanswered)
+        try:
+            _with_env_clients(runner, 3)
+            runner._progress = BenchmarkProgressDisplay(title="t", total_steps=1, env_n=1, run_id="run")
+            runner._on_envs(_registry(3))
+            await server.ready(runner)
+            task = asyncio.create_task(runner._run_episodes(_step(episodes=2), 3, slot_index=0))
+            await server.held()
+            runner._on_envs(_registry())
+            result = await asyncio.wait_for(task, 20.0)
+            return result, server.acquired, set(server.holds), set(runner._recorder_held), runner._sim_dead.is_set()
+        finally:
+            server.close()
+
+    result, acquired, holds, held, sim_dead = _drive(tmp_path, body)
+
+    assert (result.status, result.error_kind) == ("failed", StepErrorKind.ENV_SETUP)
+    assert (acquired, holds, held, sim_dead) == (1, set(), set(), False)
 
 
 def _write_after(path: pathlib.Path, lines: list[tuple[float, str, str]]) -> typing.Awaitable[str]:
