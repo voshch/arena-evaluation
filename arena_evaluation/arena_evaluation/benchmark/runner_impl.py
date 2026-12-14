@@ -32,7 +32,6 @@ from arena_runtime_msgs.srv import DespawnEnv, LifecycleHold, QueueEpisode, Spaw
 from rcl_interfaces.msg import Parameter, ParameterType, ParameterValue
 from rcl_interfaces.srv import GetParameters, SetParameters
 from rclpy.action.client import ClientGoalHandle
-from rclpy.task import Future
 
 from .lockstep import LockstepSummary, format_report, format_table
 from .progress_display import BenchmarkProgressDisplay
@@ -43,6 +42,7 @@ from .runner_plan import (
     _ARENA_SIGTERM_GRACE_S,
     _CANCEL_SETTLE_S,
     _HEARTBEAT_S,
+    _HOLD_RELEASE_TRIES,
     _HUNG_EXIT_CODE,
     _LOOP_DEADLINE_S,
     _OUTCOME_LABELS,
@@ -216,7 +216,8 @@ class _RunnerEnvMixin(_RunnerHost):
         os._exit(_HUNG_EXIT_CODE)
 
     def _on_holders(self, msg: HoldRegistry) -> None:
-        self._env_holds = any(hold.caller_id != ARENA_NODE_FQN for hold in msg.holds)
+        own = {ARENA_NODE_FQN, self.get_fully_qualified_name()}
+        self._env_holds = any(hold.caller_id not in own for hold in msg.holds)
 
     def _on_lockstep(self, msg: LockstepStatus) -> None:
         self._lockstep.observe(msg, time.time())
@@ -385,7 +386,7 @@ class _RunnerEnvMixin(_RunnerHost):
             request = RecordEpisode.Request()
             request.command = RecordEpisode.Request.COMMAND_START
             request.episode_id = episode_id
-            timeout_s = 10.0 * max(1, self._env_n)
+            timeout_s = min(10.0 * max(1, self._env_n), _SIM_STALL_S - 10.0)
             response = await asyncio.wait_for(recorder.call_timeout(request, timeout_sec=timeout_s), timeout=timeout_s + 1.0)
             if response is None:
                 _log.warning(f"[env {env_id}] recorder start_episode({episode_id}) timed out")
@@ -397,7 +398,7 @@ class _RunnerEnvMixin(_RunnerHost):
             await self._release_recorder_hold(env_id)
 
     async def _acquire_recorder_hold(self, env_id: int) -> None:
-        if env_id in self._recorder_held or not self._hold_client.client.service_is_ready():
+        if env_id in self._recorder_held or env_id not in self._recorder_clients or not self._hold_client.client.service_is_ready():
             return
         self._recorder_held.add(env_id)
         req = LifecycleHold.Request(
@@ -415,24 +416,23 @@ class _RunnerEnvMixin(_RunnerHost):
     async def _release_recorder_hold(self, env_id: int) -> None:
         if env_id not in self._recorder_held:
             return
-        self._recorder_held.discard(env_id)
-        if not self._hold_client.client.service_is_ready():
-            return
         req = LifecycleHold.Request(
             action=LifecycleHold.Request.RELEASE,
             caller_id=self.get_fully_qualified_name(),
             reason=f"recorder_{env_id}",
         )
-        with contextlib.suppress(Exception):
-            await asyncio.wait_for(self._hold_client.call_timeout(req, timeout_sec=5.0), timeout=6.0)
-
-    def _recorder_started(self, env_id: int, episode_id: int, future: Future) -> None:
-        error = future.exception()
-        if error:
-            _log.warning(f"[env {env_id}] recorder start_episode({episode_id}) failed: {error}")
+        for _ in range(_HOLD_RELEASE_TRIES):
+            if self._sim_dead.is_set():
+                break
+            response = None
+            with contextlib.suppress(Exception):
+                response = await asyncio.wait_for(self._hold_client.call_timeout(req, timeout_sec=5.0), timeout=6.0)
+            if response is not None:
+                break
+            _log.warning(f"[env {env_id}] release of the recorder hold not confirmed")
         else:
-            _log.info(f"[env {env_id}] recorder confirmed start of episode {episode_id}")
-        self.event_loop.call_soon_threadsafe(lambda: self.event_loop.create_task(self._release_recorder_hold(env_id)))
+            self._mark_sim_dead(f"recorder hold of env {env_id} could not be released")
+        self._recorder_held.discard(env_id)
 
     async def _setup_env_clients(self, env_id: int, env_ns_root: str, robot_name: str) -> None:
         """Create per-env action client, queue_episode client, and subscriptions. Idempotent."""
@@ -1036,7 +1036,6 @@ class _RunnerExecMixin(_RunnerExecHost):
                         what=f"run_episode goal on env {env_id}",
                     )
                 except TimeoutError:
-                    await self._release_recorder_hold(env_id)
                     _log.error(f"[{ep_idx + 1}/{step.episodes}] {step.key} env={env_id} send_goal timed out after 15s; abandoning env")
                     return _result(
                         "failed",
@@ -1044,23 +1043,19 @@ class _RunnerExecMixin(_RunnerExecHost):
                         f"send_goal timed out after 15s on env {env_id}",
                     )
                 except (_SimDied, _EnvDied, asyncio.CancelledError):
-                    await self._release_recorder_hold(env_id)
                     raise
                 except Exception as exc:
-                    await self._release_recorder_hold(env_id)
                     _log.error(f"[{ep_idx + 1}/{step.episodes}] {step.key} env={env_id} goal rejected ({exc}); env action server is wedged, abandoning env")
                     return _result(
                         "failed",
                         StepErrorKind.ENV_SETUP,
                         f"run_episode goal rejected: {exc}",
                     )
-                except BaseException:
-                    await self._release_recorder_hold(env_id)
-                    raise
                 try:
                     result_obj = await self._await_episode_result(ac, goal_handle, env_id)
                 except _SimStalled:
                     stalled = True
+                    await self._release_recorder_hold(env_id)
                     _log.warning(f"[{ep_idx + 1}/{step.episodes}] {step.key} env={env_id} SIM STALLED for {_SIM_STALL_S:.0f}s; cancelling and advancing")
                     try:
                         await self.await_ros(goal_handle.cancel_goal_async())
@@ -1154,6 +1149,8 @@ class _RunnerExecMixin(_RunnerExecHost):
         except Exception as exc:
             _log.exception(f"{step.key} env={env_id} unexpected error mid-step after run={episodes_run}, failed={episodes_failed}")
             return _result("failed", StepErrorKind.INTERNAL, repr(exc))
+        finally:
+            await self._release_recorder_hold(env_id)
         status = step_status(episodes_run, step.episodes)
         if stalled and status != "ok":
             return _result(
