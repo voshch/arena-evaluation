@@ -381,7 +381,8 @@ class _RunnerEnvMixin(_RunnerHost):
             request = RecordEpisode.Request()
             request.command = RecordEpisode.Request.COMMAND_START
             request.episode_id = episode_id
-            response = await asyncio.wait_for(recorder.call_timeout(request, timeout_sec=5.0), timeout=6.0)
+            timeout_s = 10.0 * max(1, self._env_n)
+            response = await asyncio.wait_for(recorder.call_timeout(request, timeout_sec=timeout_s), timeout=timeout_s + 1.0)
             if response is None:
                 _log.warning(f"[env {env_id}] recorder start_episode({episode_id}) timed out")
             else:
