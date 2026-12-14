@@ -181,17 +181,22 @@ class PlanRecorder:
             raise ValueError("PlanRecorder requires an envelope with a RobotRef")
         plan_id = self._plan_counts[envelope.ref]
         self._plan_counts[envelope.ref] += 1
-        poses = envelope.body.poses
+        n_pts = 0
         plan_len_m = 0.0
+        first_x = 0.0
+        first_y = 0.0
         prev_x = 0.0
         prev_y = 0.0
-        for waypoint_idx, stamped in enumerate(poses):
+        for waypoint_idx, stamped in enumerate(envelope.body.poses):
             pose = stamped.pose
             x = float(pose.position.x)
             y = float(pose.position.y)
-            if waypoint_idx > 0:
+            if waypoint_idx == 0:
+                first_x, first_y = x, y
+            else:
                 plan_len_m += math.hypot(x - prev_x, y - prev_y)
             prev_x, prev_y = x, y
+            n_pts = waypoint_idx + 1
             self._sink.append(
                 "robot_plans",
                 robot_row(
@@ -203,12 +208,7 @@ class PlanRecorder:
                     yaw=yaw_from_orientation(pose.orientation),
                 ),
             )
-        if len(poses) >= 2:
-            p0 = poses[0].pose.position
-            p1 = poses[-1].pose.position
-            plan_straight_m = math.hypot(float(p1.x) - float(p0.x), float(p1.y) - float(p0.y))
-        else:
-            plan_straight_m = 0.0
+        plan_straight_m = math.hypot(prev_x - first_x, prev_y - first_y) if n_pts >= 2 else 0.0
         plan_tortuosity = plan_len_m / max(plan_straight_m, 0.1) if plan_len_m > 0.0 else 1.0
         prev_len = self._last_len.get(envelope.ref)
         plan_len_delta_m = 0.0 if prev_len is None else plan_len_m - prev_len
@@ -218,7 +218,7 @@ class PlanRecorder:
             robot_row(
                 envelope,
                 plan_id=plan_id,
-                plan_n_pts=len(poses),
+                plan_n_pts=n_pts,
                 plan_len_m=plan_len_m,
                 plan_straight_m=plan_straight_m,
                 plan_tortuosity=plan_tortuosity,
