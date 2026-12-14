@@ -209,9 +209,9 @@ class PlanRecorder:
                 ),
             )
         plan_straight_m = math.hypot(prev_x - first_x, prev_y - first_y) if n_pts >= 2 else 0.0
-        plan_tortuosity = plan_len_m / max(plan_straight_m, 0.1) if plan_len_m > 0.0 else 1.0
+        plan_tortuosity = plan_len_m / max(plan_straight_m, 0.1) if n_pts >= 2 else None
         prev_len = self._last_len.get(envelope.ref)
-        plan_len_delta_m = 0.0 if prev_len is None else plan_len_m - prev_len
+        plan_len_delta_m = None if prev_len is None else plan_len_m - prev_len
         self._last_len[envelope.ref] = plan_len_m
         self._sink.append(
             "robot_plan_summary",
