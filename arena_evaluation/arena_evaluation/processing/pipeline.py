@@ -657,6 +657,33 @@ def _manifest_path(episode_dir: pathlib.Path, data_root: pathlib.Path) -> pathli
     return None
 
 
+def _human_robots_visible(benchmark_dir: pathlib.Path) -> bool | None:
+    """The run's human.robots.visible launch setting from manifest.yaml, None when unrecorded."""
+    import yaml
+
+    manifest_path = benchmark_dir / "manifest.yaml"
+    if not manifest_path.exists():
+        return None
+    try:
+        doc = yaml.safe_load(manifest_path.read_text())
+    except Exception as e:
+        _log.warning(f"{manifest_path}: unreadable launch_args, ignoring human.robots.visible: {e!r}")
+        return None
+    launch_args = doc.get("launch_args") if isinstance(doc, dict) else None
+    if not isinstance(launch_args, dict):
+        return None
+    raw = launch_args.get("human.robots.visible")
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, str):
+        lowered = raw.strip().lower()
+        if lowered == "true":
+            return True
+        if lowered == "false":
+            return False
+    return None
+
+
 def _suite_metrics(episode_dir: pathlib.Path, data_root: pathlib.Path) -> dict[str, typing.Any]:
     """Suite-level metric overrides from the run's manifest.yaml, {} for bare run dirs and junk values."""
     import yaml
@@ -1184,6 +1211,8 @@ class ProcessingPipeline:
 
     def _write_benchmark_dimensions(self, benchmark_id: str, episodes: list[EpisodeDescriptor]) -> None:
         """Stack the dimension rows of every extracted episode, add the metric dictionary and the geometry of every named world, and write each dimension once at the benchmark root."""
+        benchmark_dir = self.folder_manager.benchmark_dir(benchmark_id)
+        human_robots_visible = _human_robots_visible(benchmark_dir)
         contributions = []
         for ep in episodes:
             episode_dir = pathlib.Path(ep.episode_dir)
@@ -1192,6 +1221,8 @@ class ProcessingPipeline:
                 _log.warning(f"episode_{ep.episode_id:03d}: no extracted topics, so its dimension rows are missing")
                 continue
             metadata = MetadataWriter.read(episode_dir / f"{episode_dir.name}.yaml")
+            if metadata.human_robots_visible is None and human_robots_visible is not None:
+                metadata = metadata.model_copy(update={"human_robots_visible": human_robots_visible})
             bundles = load_bundles(topics)
             contributions.append(
                 episode_dimensions(
@@ -1201,7 +1232,6 @@ class ProcessingPipeline:
                     bundles=bundles,
                 )
             )
-        benchmark_dir = self.folder_manager.benchmark_dir(benchmark_id)
         dimensions = stack(contributions)
         dimensions[DimMetrics.table_name] = metric_dictionary()
         dimensions[DimWorldGeometry.table_name] = benchmark_world_geometry(

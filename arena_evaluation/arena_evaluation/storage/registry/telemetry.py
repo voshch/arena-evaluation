@@ -340,6 +340,28 @@ class RobotPlans(
     yaw = _FLOAT
 
 
+class RobotPlanSummary(
+    _RobotTelemetry,
+    name="robot_plan_summary",
+    kind=TableKind.TELEMETRY,
+    scope=MetricScope.ROBOT,
+):
+    """Per-message summary of each global plan of a robot."""
+
+    row_key: ClassVar[tuple[str, ...]] = (
+        "env_id",
+        "robot_id",
+        "t_ns",
+        "plan_id",
+    )
+    plan_id = _INT
+    plan_n_pts = _INT
+    plan_len_m = _FLOAT
+    plan_straight_m = _FLOAT
+    plan_tortuosity = _FLOAT
+    plan_len_delta_m = _FLOAT
+
+
 class RobotCharacterizationPhase(
     _RobotTelemetry,
     name="robot_characterization_phase",

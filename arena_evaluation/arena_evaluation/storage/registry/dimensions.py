@@ -64,6 +64,7 @@ class DimEpisodes(_EpisodeKey, name="dim_episodes", kind=TableKind.DIMENSION):
     crowd_size = _optional(pl.Int64, "Number of pedestrians of the crowd as launched.")
     seed = _optional(pl.Int64, "Seed the episode was run with.")
     is_reference = _optional(pl.Boolean, "Whether the episode is a reference run.")
+    human_robots_visible = _optional(pl.Boolean, "Whether robots are visible to pedestrians during the episode.")
     reference_type = _optional(pl.String, "Kind of reference run.")
     duration_s = _optional(pl.Float64, "Duration of the episode as the runner recorded it.", unit="s")
     outcome_state = _optional(pl.Int64, "Outcome state of the episode as the runner recorded it.")
