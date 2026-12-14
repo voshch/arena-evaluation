@@ -1,18 +1,41 @@
-"""LaTeX export of the report a build actually approved: its tables and its figures."""
+"""LaTeX and tabular exports (CSV, Parquet, standalone booktabs LaTeX) for reports and queries."""
 
 from __future__ import annotations
 
 import dataclasses
+import math
 import os
 import pathlib
-from typing import TYPE_CHECKING
+from collections.abc import Sequence
+from typing import TYPE_CHECKING, Final, Literal
+
+import polars as pl
 
 from arena_evaluation.presentation.plot_types.table import TableRenderer
 
 if TYPE_CHECKING:
     from .report_builder import ReportBuilder
 
-__all__ = ["LatexExport", "export_report_latex", "latex_escape", "table_to_booktabs"]
+TableExportFormat = Literal["csv", "parquet", "latex"]
+TABLE_EXPORT_FORMATS: Final[frozenset[str]] = frozenset({"csv", "parquet", "latex"})
+_FORMAT_EXTENSIONS: Final[dict[str, str]] = {
+    "csv": ".csv",
+    "parquet": ".parquet",
+    "latex": ".tex",
+}
+
+__all__ = [
+    "TABLE_EXPORT_FORMATS",
+    "LatexExport",
+    "ReportTableExports",
+    "TableExport",
+    "TableExportFormat",
+    "export_frame",
+    "export_report_latex",
+    "export_report_tables",
+    "latex_escape",
+    "table_to_booktabs",
+]
 
 _TEXT_ESCAPES: dict[str, str] = {
     "\\": r"\textbackslash{}",
@@ -37,6 +60,25 @@ class LatexExport:
     figures: tuple[str, ...]
 
 
+@dataclasses.dataclass(frozen=True, slots=True, kw_only=True)
+class TableExport:
+    """One written tabular export artifact (CSV, Parquet, or standalone LaTeX table)."""
+
+    path: pathlib.Path
+    format: TableExportFormat
+    row_count: int
+    columns: tuple[str, ...]
+
+
+@dataclasses.dataclass(frozen=True, slots=True, kw_only=True)
+class ReportTableExports:
+    """Per-table export artifacts written from a built ReportBuilder."""
+
+    output_dir: pathlib.Path
+    tables: tuple[str, ...]
+    paths_by_format: dict[str, tuple[pathlib.Path, ...]]
+
+
 def latex_escape(value: str) -> str:
     """Escape the characters LaTeX treats specially, so a report value compiles."""
     flattened = str(value).replace("\r\n", " ").replace("\n", " ").replace("\t", " ")
@@ -49,6 +91,127 @@ def table_to_booktabs(headers: list[str], rows: list[list[str]], *, caption: str
     body = "\n".join(" & ".join(latex_escape(cell) for cell in row) + r" \\" for row in rows)
     caption_line = f"\\caption{{{latex_escape(caption)}}}\n" if caption else ""
     return f"\\begin{{table}}[htbp]\n\\centering\n{caption_line}\\begin{{tabular}}{{{'l' * len(escaped_headers)}}}\n\\toprule\n{' & '.join(escaped_headers)} \\\\\n\\midrule\n{body}\n\\bottomrule\n\\end{{tabular}}\n\\end{{table}}"
+
+
+def _checked_table_formats(formats: Sequence[str]) -> tuple[TableExportFormat, ...]:
+    """Validate and deduplicate requested table export formats in request order."""
+    if not formats:
+        raise ValueError(f"at least one export format is required; supported: {sorted(TABLE_EXPORT_FORMATS)}")
+    unknown = set(formats) - TABLE_EXPORT_FORMATS
+    if unknown:
+        raise ValueError(f"unknown table export format(s) {sorted(unknown)}; supported: {sorted(TABLE_EXPORT_FORMATS)}")
+    return tuple(dict.fromkeys(formats))  # type: ignore[return-value]
+
+
+def _format_plain_cell(value: object, *, reason: object = None) -> str:
+    if value is None or (isinstance(value, float) and math.isnan(value)):
+        return str(reason) if reason is not None else "NULL"
+    if isinstance(value, float):
+        return f"{value:.3f}"
+    return str(value)
+
+
+def _frame_to_tableau(df: pl.DataFrame) -> tuple[list[str], list[list[str]]]:
+    """Convert a Polars DataFrame into escaped-ready headers and string rows, honoring companion null_reason columns."""
+    cols = [col for col in df.columns if not (col.endswith("_null_reason") and col.removesuffix("_null_reason") in df.columns)]
+    if not cols:
+        cols = list(df.columns)
+    cells_by_col: list[list[str]] = []
+    for col in cols:
+        values = df[col].to_list()  # agent-contracts: ignore AC004 - explicit cell export boundary
+        reason_col = f"{col}_null_reason"
+        if reason_col in df.columns:  # agent-contracts: ignore AC003 - optional companion null_reason column
+            reasons = df[reason_col].to_list()  # agent-contracts: ignore AC004 - explicit cell export boundary
+        else:
+            reasons = [None] * len(values)
+        cells_by_col.append([_format_plain_cell(val, reason=reason) for val, reason in zip(values, reasons, strict=True)])
+    rows = [list(row) for row in zip(*cells_by_col, strict=True)] if cells_by_col and df.height > 0 else []
+    return cols, rows
+
+
+def export_frame(
+    df: pl.DataFrame,
+    output_path: pathlib.Path,
+    fmt: str,
+    *,
+    caption: str | None = None,
+    headers: list[str] | None = None,
+    rows: list[list[str]] | None = None,
+) -> TableExport:
+    """Write one Polars DataFrame to CSV, Parquet, or a standalone booktabs LaTeX table snippet."""
+    validated = _checked_table_formats((fmt,))[0]
+    if df.width == 0:
+        raise ValueError("Cannot export a DataFrame with zero columns.")
+    target = pathlib.Path(output_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+
+    if validated == "csv":
+        df.write_csv(target)
+    elif validated == "parquet":
+        df.write_parquet(target)
+    else:
+        tex_headers, tex_rows = (headers, rows) if (headers is not None and rows is not None) else _frame_to_tableau(df)
+        target.write_text(table_to_booktabs(tex_headers, tex_rows, caption=caption) + "\n", encoding="utf-8")
+
+    return TableExport(
+        path=target,
+        format=validated,
+        row_count=df.height,
+        columns=tuple(df.columns),
+    )
+
+
+def export_report_tables(
+    builder: ReportBuilder,
+    output_dir: pathlib.Path,
+    formats: Sequence[str] = ("csv", "parquet", "latex"),
+) -> ReportTableExports:
+    """Export every approved ``type: table`` block of a built report into individual files per format."""
+    build = builder.build_result
+    if build is None:
+        raise RuntimeError("The report must be built before its tables can be exported; call build() or build_tables() first.")
+    validated_formats = _checked_table_formats(formats)
+    dest = pathlib.Path(output_dir)
+    dest.mkdir(parents=True, exist_ok=True)
+
+    specs = {spec.id: spec for spec in builder.manifest.plots}
+    exported_ids: list[str] = []
+    by_format: dict[str, list[pathlib.Path]] = {fmt: [] for fmt in validated_formats}
+
+    for record in build.plots:
+        spec = specs.get(record.plot_id)
+        if not record.passed or spec is None:
+            continue
+        resolved = builder.resolved_spec(spec)
+        if resolved.type != "table":
+            continue
+        frame, diagnostics = builder.resolve_plot(spec)
+        if diagnostics.status == "FAILED":
+            continue
+        headers: list[str] | None = None
+        rows: list[list[str]] | None = None
+        if "latex" in validated_formats:
+            headers, rows = TableRenderer(resolved).tableau(frame)
+        for fmt in validated_formats:
+            target = dest / f"{record.plot_id}{_FORMAT_EXTENSIONS[fmt]}"
+            export_frame(
+                frame,
+                target,
+                fmt,
+                caption=resolved.title or resolved.id,
+                headers=headers if fmt == "latex" else None,
+                rows=rows if fmt == "latex" else None,
+            )
+            by_format[fmt].append(target)
+        exported_ids.append(record.plot_id)
+
+    if not exported_ids:
+        raise RuntimeError("No approved table blocks were resolved, so no table exports were written.")
+    return ReportTableExports(
+        output_dir=dest,
+        tables=tuple(exported_ids),
+        paths_by_format={fmt: tuple(paths) for fmt, paths in by_format.items()},
+    )
 
 
 def _figure_block(caption: str, relative_path: str) -> str:

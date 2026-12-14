@@ -483,7 +483,7 @@ def _write_exports(
     from arena_evaluation.presentation.static_renderer import StaticRenderer
     from arena_evaluation.presentation.viz_manifest import PlotSpec
 
-    paths: dict[str, list[str]] = {"svg": [], "pdf": [], "latex": []}
+    paths: dict[str, list[str]] = {"svg": [], "pdf": [], "latex": [], "csv": [], "parquet": []}
     warnings: list[str] = []
     if not wanted:
         return paths, warnings
@@ -542,6 +542,18 @@ def _write_exports(
             )
             paths["latex"].append(str(latex.path))
 
+    table_formats = tuple(fmt for fmt in ("csv", "parquet", "latex") if fmt in wanted)
+    if table_formats:
+        try:
+            table_exports = builder.export_tables(exports_dir / "tables", formats=table_formats)
+        except RuntimeError as exc:
+            if wanted & {"csv", "parquet"}:
+                warnings.append(f"table export produced no files ({exc})")
+        else:
+            for fmt, exported_paths in table_exports.paths_by_format.items():
+                for target in exported_paths:
+                    paths[fmt].append(str(target))
+
     for fmt in sorted(wanted):
         if not paths.get(fmt):
             warnings.append(f"requested {fmt!r} export produced no artifact")
@@ -553,7 +565,7 @@ def evaluation_report_assemble(
     run_id: RunId,
     draft_id: str,
     name: str = "reviewed_report",
-    exports: list[Literal["svg", "pdf", "latex"]] | None = None,
+    exports: list[Literal["svg", "pdf", "latex", "csv", "parquet"]] | None = None,
 ) -> dict[str, Any]:
     """Build the reviewed report through ReportBuilder: approved plots, findings, appendix, exports."""
     from arena_evaluation.analytics.catalog import BenchmarkCatalog
