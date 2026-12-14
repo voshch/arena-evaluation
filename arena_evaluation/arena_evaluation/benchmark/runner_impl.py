@@ -121,6 +121,8 @@ if typing.TYPE_CHECKING:
         _sim_used: bool
         _spawn: ClientWrapper
         _despawn: ClientWrapper
+        _hold_client: ClientWrapper
+        _recorder_held: set[int]
         _env_records: dict[int, typing.Any]
         _env_visible_events: dict[int, asyncio.Event]
         _env_gone_events: dict[int, asyncio.Event]
@@ -147,6 +149,8 @@ if typing.TYPE_CHECKING:
         _state_pub: Publisher
 
         def _build_pending(self) -> list[Step]: ...
+        async def _acquire_recorder_hold(self, env_id: int) -> None: ...
+        async def _release_recorder_hold(self, env_id: int) -> None: ...
 
 else:
 
