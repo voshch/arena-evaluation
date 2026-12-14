@@ -16,6 +16,7 @@ from arena_evaluation.presentation.exports import export_frame
 from arena_evaluation.presentation.report_builder import ReportBuilder
 from arena_evaluation.presentation.viz_manifest import (
     PlotChannels,
+    PlotDataSpec,
     PlotSpec,
     VizManifest,
 )
@@ -136,27 +137,27 @@ def test_report_builder_tables_only_exports_individual_files(tmp_path: pathlib.P
                 id="ok_table",
                 type="table",
                 title="OK Table",
-                data={
-                    "computation": "group_summary",
-                    "params": {"metrics": ["success"], "group_cols": ["planner"]},
-                },
+                data=PlotDataSpec(
+                    computation="group_summary",
+                    params={"metrics": ["success"], "group_cols": ["planner"]},
+                ),
                 channels=PlotChannels(x="planner", y=["metric", "n", "mean"]),
             ),
             PlotSpec(
                 id="bad_table",
                 type="table",
                 title="Bad Table",
-                data={"source": "v_episode_summary"},
+                data=PlotDataSpec(source="v_episode_summary"),
                 channels=PlotChannels(x="planner", y=["nonexistent_column"]),
             ),
             PlotSpec(
                 id="bar_plot",
                 type="bar",
                 title="Skipped Bar",
-                data={
-                    "computation": "group_summary",
-                    "params": {"metrics": ["success"], "group_cols": ["planner"]},
-                },
+                data=PlotDataSpec(
+                    computation="group_summary",
+                    params={"metrics": ["success"], "group_cols": ["planner"]},
+                ),
                 channels=PlotChannels(x="planner", y="mean"),
             ),
         ],
@@ -189,11 +190,7 @@ def test_cli_query_export_stored_and_adhoc_sql(tmp_path: pathlib.Path) -> None:
     bench_dir = _write_run(tmp_path)
     out_dir = tmp_path / "query_out"
 
-    sql = (
-        "WITH ep AS (SELECT planner, energy_total_wh FROM v_episode_summary) "
-        "SELECT planner, COUNT(*) AS n, AVG(energy_total_wh) AS mean_energy "
-        "FROM ep GROUP BY planner ORDER BY planner"
-    )
+    sql = "WITH ep AS (SELECT planner, energy_total_wh FROM v_episode_summary) SELECT planner, COUNT(*) AS n, AVG(energy_total_wh) AS mean_energy FROM ep GROUP BY planner ORDER BY planner"
     rc = _main_impl(
         [
             "query",
@@ -397,10 +394,92 @@ def test_mcp_report_assemble_with_table_exports(tmp_path: pathlib.Path) -> None:
         )
 
     assert assembled["complete"] is True
-    assert len(assembled["export_paths"]["csv"]) == 1
-    assert len(assembled["export_paths"]["parquet"]) == 1
-    assert len(assembled["export_paths"]["latex"]) == 2  # combined .tex + individual table .tex
-    assert any(p.endswith("tables/tbl_energy.tex") for p in assembled["export_paths"]["latex"])
-    assert pathlib.Path(assembled["export_paths"]["parquet"][0]).is_file()
-    assert pathlib.Path(assembled["export_paths"]["csv"][0]).is_file()
-    assert os.path.isfile(assembled["report_path"])
+    export_paths: dict[str, list[str]] = assembled["export_paths"]
+    assert len(export_paths["csv"]) == 1
+    assert len(export_paths["parquet"]) == 1
+    assert len(export_paths["latex"]) == 2  # combined .tex + individual table .tex
+    assert any(p.endswith("tables/tbl_energy.tex") for p in export_paths["latex"])
+    assert pathlib.Path(export_paths["parquet"][0]).is_file()
+    assert pathlib.Path(export_paths["csv"][0]).is_file()
+    assert os.path.isfile(str(assembled["report_path"]))
+
+
+def test_default_format_is_parquet_and_latex_row_guard(tmp_path: pathlib.Path) -> None:
+    """Default export format is parquet for CLI/MCP query, and oversized DataFrames refuse LaTeX export."""
+    from arena_evaluation.cli import _main_impl
+    from arena_evaluation.presentation.exports import MAX_LATEX_TABLE_ROWS, export_frame
+
+    bench_dir = _write_run(tmp_path)
+    out_dir = tmp_path / "default_fmt_out"
+    rc = _main_impl(
+        [
+            "query",
+            "--benchmark-dir",
+            str(bench_dir),
+            "--sql",
+            "SELECT planner FROM v_episode_summary",
+            "--name",
+            "default_q",
+            "--output-dir",
+            str(out_dir),
+        ]
+    )
+    assert rc == 0
+    assert (out_dir / "default_q.parquet").is_file()
+    assert not (out_dir / "default_q.csv").exists()
+    assert not (out_dir / "default_q.tex").exists()
+
+    oversized = pl.DataFrame({"x": list(range(MAX_LATEX_TABLE_ROWS + 1))})
+    with pytest.raises(ValueError, match="LaTeX export refuses"):
+        _ = export_frame(oversized, tmp_path / "too_big.tex", "latex")
+
+
+def test_missing_fact_tables_reports_clear_error(tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Running query export before extract/process creates fact_* tables reports a clear error."""
+    from arena_evaluation.cli import _main_impl
+
+    unprocessed = tmp_path / "unprocessed_run"
+    unprocessed.mkdir()
+    pl.DataFrame({"episode_id": ["ep_000"]}).write_parquet(unprocessed / "dim_episodes.parquet")
+
+    rc = _main_impl(
+        [
+            "query",
+            "--benchmark-dir",
+            str(unprocessed),
+            "--sql",
+            "SELECT * FROM dim_episodes",
+            "--output-dir",
+            str(tmp_path / "out"),
+        ]
+    )
+    assert rc == 1
+    captured = capsys.readouterr()
+    assert "missing fact_* tables" in captured.err
+    assert "extract/process" in captured.err
+
+
+def test_cli_report_tables_only_no_tables_returns_nonzero_without_traceback(tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """report --tables-only with zero table blocks exits cleanly with rc=1 and an error message."""
+    from arena_evaluation.cli import _main_impl
+
+    bench_dir = _write_run(tmp_path)
+    manifest_path = tmp_path / "no_tables.yaml"
+    manifest_path.write_text(
+        "name: no_tables\ntitle: No Tables\nplots:\n  - id: bar_only\n    type: bar\n    data:\n      computation: group_summary\n      params:\n        metrics: [energy_total_wh]\n        group_cols: [planner]\n    channels:\n      x: planner\n      y: mean\n",
+        encoding="utf-8",
+    )
+    rc = _main_impl(
+        [
+            "report",
+            "--benchmark-dir",
+            str(bench_dir),
+            "--output-dir",
+            str(tmp_path / "out_no_tables"),
+            "--report-manifest",
+            str(manifest_path),
+            "--tables-only",
+        ]
+    )
+    assert rc == 1
+    assert "Error:" in capsys.readouterr().err

@@ -10,14 +10,14 @@ import polars as pl
 import polars.exceptions
 import pydantic
 import yaml
+from arena_mcp.core import ToolError
 
 from arena_evaluation.analytics.catalog import BenchmarkCatalog
 from arena_evaluation.analytics.evidence import EvidenceStore
 from arena_evaluation.analytics.queries import QueryCatalog, QueryDeclaration
 from arena_evaluation.analytics.sql_engine import PolarsSQLEngine, validate_readonly_sql
 from arena_evaluation.storage.config_layout import run_analysis_root
-from arena_evaluation.storage.star_schema import has_star_schema
-from arena_mcp.core import ToolError
+from arena_evaluation.storage.star_schema import has_fact_tables, has_star_schema
 
 from .base import (
     OptionalRunId,
@@ -154,7 +154,12 @@ def evaluation_query(
     if not has_star_schema(benchmark_path):
         raise ToolError(
             f"run {benchmark_path.name!r} has no Star Schema tables",
-            hint="evaluation_process builds them",
+            hint="run extract and process before exporting",
+        )
+    if not has_fact_tables(benchmark_path):
+        raise ToolError(
+            f"run {benchmark_path.name!r} is missing fact_* tables; compute values through extract/process before exporting",
+            hint="evaluation_process (or `arena evaluation process`) builds fact_* tables",
         )
     catalog = BenchmarkCatalog.open(benchmark_path)
     engine = PolarsSQLEngine(catalog)
@@ -414,14 +419,14 @@ def evaluation_query_export(
     ] = None,
     formats: Annotated[
         list[Literal["csv", "parquet", "latex"]] | None,
-        pydantic.Field(description="Export formats to write (defaults to ['csv', 'parquet', 'latex'])"),
+        pydantic.Field(description="Export formats to write (defaults to ['parquet'])"),
     ] = None,
     caption: Annotated[
         str | None,
         pydantic.Field(description="Optional caption for standalone booktabs LaTeX export"),
     ] = None,
 ) -> dict[str, Any]:
-    """Execute a stored or ad-hoc read-only SQL query and export the full result to CSV, Parquet, and/or standalone LaTeX under analysis/exports/."""
+    """Execute a stored or ad-hoc read-only SQL query and export the full result to Parquet (default), CSV, and/or standalone LaTeX under analysis/exports/."""
     from arena_evaluation.presentation.exports import TABLE_EXPORT_FORMATS, export_frame
 
     if query is None and stored_query is None:
@@ -435,7 +440,7 @@ def evaluation_query_export(
             hint="pass exactly one of query or stored_query",
         )
 
-    requested_formats = list(dict.fromkeys(formats or ["csv", "parquet", "latex"]))
+    requested_formats = list(dict.fromkeys(formats or ["parquet"]))
     unknown = set(requested_formats) - TABLE_EXPORT_FORMATS
     if unknown:
         raise ToolError(
@@ -447,7 +452,12 @@ def evaluation_query_export(
     if not has_star_schema(benchmark_path):
         raise ToolError(
             f"run {benchmark_path.name!r} has no Star Schema tables",
-            hint="evaluation_process builds them",
+            hint="run extract and process before exporting",
+        )
+    if not has_fact_tables(benchmark_path):
+        raise ToolError(
+            f"run {benchmark_path.name!r} is missing fact_* tables; compute values through extract/process before exporting",
+            hint="evaluation_process (or `arena evaluation process`) builds fact_* tables",
         )
 
     catalog = BenchmarkCatalog.open(benchmark_path)
@@ -499,15 +509,21 @@ def evaluation_query_export(
     exports_dir = run_analysis_root(benchmark_path) / "exports"
     extensions = {"csv": ".csv", "parquet": ".parquet", "latex": ".tex"}
     export_paths: dict[str, str] = {}
-    for fmt in requested_formats:
-        target = assert_safe_analysis_write(benchmark_path, exports_dir / f"{stem}{extensions[fmt]}")
-        exported = export_frame(
-            frame,
-            target,
-            fmt,
-            caption=caption if caption is not None else default_caption,
-        )
-        export_paths[fmt] = str(exported.path)
+    try:
+        for fmt in requested_formats:
+            target = assert_safe_analysis_write(benchmark_path, exports_dir / f"{stem}{extensions[fmt]}")
+            exported = export_frame(
+                frame,
+                target,
+                fmt,
+                caption=caption if caption is not None else default_caption,
+            )
+            export_paths[fmt] = str(exported.path)
+    except ValueError as exc:
+        raise ToolError(
+            str(exc),
+            hint="export to parquet or csv, or aggregate/filter the query before exporting to latex",
+        ) from exc
 
     meta_path = assert_safe_analysis_write(benchmark_path, exports_dir / f"{stem}.meta.yaml")
     meta_path.write_text(

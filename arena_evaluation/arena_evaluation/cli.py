@@ -11,7 +11,7 @@ from arena_evaluation.analytics.catalog import BenchmarkCatalog
 from arena_evaluation.analytics.queries import QueryCatalog, QueryDeclaration
 from arena_evaluation.analytics.sql_engine import PolarsSQLEngine, validate_readonly_sql
 from arena_evaluation.presentation.exports import export_frame
-from arena_evaluation.storage.star_schema import has_star_schema
+from arena_evaluation.storage.star_schema import has_fact_tables, has_star_schema
 
 _PATH_ARG_SUBDIRS: dict[str, tuple[str, ...]] = {
     "run_dir": ("recordings", "recording"),
@@ -266,7 +266,7 @@ Examples:
         action="append",
         choices=("csv", "parquet", "latex"),
         default=None,
-        help="Export format (repeatable; defaults to csv).",
+        help="Export format (repeatable; defaults to parquet).",
     )
     query_parser.add_argument(
         "--output-dir",
@@ -499,7 +499,11 @@ Examples:
             )
             if args.tables_only:
                 builder.build_tables()
-                exported_tables = builder.export_tables(formats=table_formats or ("csv", "parquet", "latex"))
+                try:
+                    exported_tables = builder.export_tables(formats=table_formats or ("parquet",))
+                except RuntimeError as exc:
+                    print(f"Error: {exc}", file=sys.stderr)
+                    return 1
                 print(f"Exported {len(exported_tables.tables)} table(s) to {exported_tables.output_dir}")
             else:
                 builder.build()
@@ -551,6 +555,12 @@ def _run_query_command(args: argparse.Namespace) -> int:
         if not has_star_schema(d):
             print(f"Error: benchmark {d} has no Star Schema tables.", file=sys.stderr)
             return 1
+        if not has_fact_tables(d):
+            print(
+                f"Error: benchmark {d} is missing fact_* tables; compute values through extract/process before exporting.",
+                file=sys.stderr,
+            )
+            return 1
 
     try:
         params = _parse_cli_params(args.param)
@@ -589,16 +599,20 @@ def _run_query_command(args: argparse.Namespace) -> int:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 
-    formats = tuple(dict.fromkeys(args.export or ("csv",)))
+    formats = tuple(dict.fromkeys(args.export or ("parquet",)))
     out_dir = args.output_dir or (first_dir / "analysis" / "exports")
     stem = args.name or default_stem
     caption = args.caption if args.caption is not None else default_caption
     extensions = {"csv": ".csv", "parquet": ".parquet", "latex": ".tex"}
 
-    for fmt in formats:
-        target = out_dir / f"{stem}{extensions[fmt]}"
-        exported = export_frame(result_df, target, fmt, caption=caption)
-        print(f"Exported {exported.row_count} row(s) to {exported.path}")
+    try:
+        for fmt in formats:
+            target = out_dir / f"{stem}{extensions[fmt]}"
+            exported = export_frame(result_df, target, fmt, caption=caption)
+            print(f"Exported {exported.row_count} row(s) to {exported.path}")
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
     return 0
 
 

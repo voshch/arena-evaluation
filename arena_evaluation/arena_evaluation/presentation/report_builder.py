@@ -385,7 +385,7 @@ class ReportBuilder:
     def export_tables(
         self,
         output_dir: pathlib.Path | None = None,
-        formats: Sequence[str] = ("csv", "parquet", "latex"),
+        formats: Sequence[str] = ("parquet",),
     ) -> ReportTableExports:
         """Export every approved ``type: table`` block of the last build into individual files per format."""
         target_dir = pathlib.Path(output_dir) if output_dir is not None else self.output_dir / "exports" / "tables"
@@ -417,7 +417,7 @@ class ReportBuilder:
             try:
                 if raw_spec.uses:
                     spec = spec_resolver.resolve_spec(raw_spec)
-            except Exception as exc:
+            except (ValueError, KeyError, LookupError, OSError, RuntimeError, TypeError, pl.exceptions.PolarsError) as exc:
                 record_failure(spec, CheckStage.LOAD, str(exc))
                 records.append(_build_record(diag, plot_id=spec.id, passed=False))
                 continue
@@ -428,7 +428,7 @@ class ReportBuilder:
             table_specs_total += 1
             try:
                 plot_df, diag = self._resolve_for_spec(spec, default_source=manifest.data_source)
-            except Exception as exc:
+            except (ValueError, KeyError, LookupError, OSError, RuntimeError, TypeError, pl.exceptions.PolarsError) as exc:
                 record_failure(spec, CheckStage.LOAD, str(exc))
                 records.append(_build_record(diag, plot_id=spec.id, passed=False))
                 continue
@@ -441,7 +441,7 @@ class ReportBuilder:
 
             try:
                 TableRenderer(spec).tableau(plot_df)
-            except Exception as exc:
+            except (ValueError, KeyError, LookupError, OSError, RuntimeError, TypeError, pl.exceptions.PolarsError) as exc:
                 record_failure(spec, CheckStage.STATIC, str(exc))
                 records.append(_build_record(diag, plot_id=spec.id, passed=False))
                 continue
