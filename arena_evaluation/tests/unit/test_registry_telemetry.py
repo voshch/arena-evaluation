@@ -195,6 +195,7 @@ _EXPECTED: dict[str, tuple[tuple[str, pa.DataType, bool], ...]] = {
         ("stamp_ns", pa.int64(), True),
         ("pos_x", pa.float64(), True),
         ("pos_y", pa.float64(), True),
+        ("pos_z", pa.float64(), True),
         ("yaw", pa.float64(), True),
     ),
     "pedestrian_arena_peds": (

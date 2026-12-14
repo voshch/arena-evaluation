@@ -258,6 +258,7 @@ def record_task_pose(sink: TableSink, envelope: Envelope[PoseStamped]) -> None:
             stamp_ns=stamp_ns(message.header),
             pos_x=float(message.pose.position.x),
             pos_y=float(message.pose.position.y),
+            pos_z=float(message.pose.position.z),
             yaw=yaw_from_orientation(message.pose.orientation),
         ),
     )

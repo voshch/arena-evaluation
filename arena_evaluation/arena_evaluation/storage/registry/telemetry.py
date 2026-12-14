@@ -406,6 +406,7 @@ class RobotTaskPose(
     stamp_ns = _INT
     pos_x = _FLOAT
     pos_y = _FLOAT
+    pos_z = _FLOAT
     yaw = _FLOAT
 
 
