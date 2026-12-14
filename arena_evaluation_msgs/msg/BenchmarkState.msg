@@ -4,6 +4,7 @@ string run_id
 string suite
 string contest
 string simulator        # empty when --sim not given
+string physics          # simulator that runs the physics
 
 uint32 env_n
 bool   headless         # headless flag passed to the run

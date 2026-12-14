@@ -716,13 +716,14 @@ def _warn_config_drift(manifest: Manifest) -> None:
 
 def _resolve_resume_config(
     manifest: Manifest,
-) -> tuple[Suite, Contest, float, str | None]:
+) -> tuple[Suite, Contest, float, str | None, str | None]:
     """Rebuild a resumed run's config from its manifest, not from CLI args or argparse defaults. Resume continues the same experiment, so the manifest is authoritative."""
     return (
         Suite.parse(manifest.suite_name, manifest.suite),
         Contest.parse(manifest.contest_name, manifest.contest),
         manifest.scale_episodes,
         manifest.simulator,
+        manifest.physics or manifest.launch_args.get("sim.physics") or manifest.simulator,
     )
 
 

@@ -21,6 +21,7 @@ from arena_evaluation.benchmark.runner import (
     pick_block,
     step_status,
 )
+from arena_evaluation.benchmark.runner_plan import _resolve_resume_config
 from arena_evaluation.benchmark.state import (
     SUPERSEDED_PROGRESS,
     Manifest,
@@ -451,6 +452,16 @@ def test_manifest_round_trips_launch_args():
         "sim.isaac.physics": "newton",
         "headless": "true",
     }
+
+
+@pytest.mark.parametrize(
+    ("physics", "launch_args", "resumed"),
+    [("mujoco", {}, "mujoco"), (None, {"sim.physics": "flatsim"}, "flatsim"), (None, {}, "gazebo")],
+)
+def test_resume_keeps_the_physics_simulator_of_the_run(physics: str | None, launch_args: dict[str, str], resumed: str):
+    man = _make_resume_manifest()
+    man.physics, man.launch_args = physics, launch_args
+    assert _resolve_resume_config(Manifest.from_yaml(man.to_yaml()))[3:] == ("gazebo", resumed)
 
 
 def test_manifest_without_launch_args_defaults_empty():

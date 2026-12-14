@@ -77,6 +77,8 @@ class IngestionMetadata:
         inter_planner: str | None = None,
         task_generator_episode_id: int | None = None,
         agent_name: str = "",
+        simulator: str = "",
+        physics: str = "",
     ) -> RunMetadata:
         """Create metadata for a single episode (new flat structure)."""
 
@@ -95,6 +97,8 @@ class IngestionMetadata:
             local_planner=local_planner if local_planner else fallback_lp,
             inter_planner=inter_planner if inter_planner else fallback_ip,
             agent_name=agent_name,
+            simulator=simulator,
+            physics=physics,
             task_generator_episode_id=task_generator_episode_id,
             recording_started_at=datetime.datetime.now(datetime.UTC).isoformat(),
             arena_git_sha=IngestionMetadata.get_git_sha(git_workspace),

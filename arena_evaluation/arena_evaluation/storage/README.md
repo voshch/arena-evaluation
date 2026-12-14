@@ -11,7 +11,7 @@ The stored layout of one benchmark: the registry that declares every stored tabl
 | `registry/` | One `Table` class per stored table: columns, units, row keys, null reasons, the Polars and Arrow schemas and the file path. `table.py` the `Table` base class and the metric declarations, `telemetry.py` the recorded tables, `dimensions.py` the six dimension tables, the six dimension tables and the metric dictionary among them, `facts.py` the identity and recorded columns of the fact tables (the metric layer declares the metric columns), `scopes.py` the scopes and `null_reasons.py` the reasons of a NULL |
 | `star_schema.py` | Dimension tables: `conform` a frame to its registry schema, `stack` the episodes, `write_benchmark_dimensions` once at the benchmark root |
 | `contracts.py` | The dimension contract: registry schema, unique non-NULL keys, and a reason for every NULL. A violation raises `ContractViolationError` |
-| `schemas.py` | `RunMetadata` (the metadata of one episode), `EpisodeDescriptor`, `RobotParams`, and `TopicBundle` (the recorded tables of one robot) |
+| `schemas.py` | `RunMetadata` (the metadata of one episode, with `simulator` and `physics`, the simulators that showed it and ran its physics), `EpisodeDescriptor`, `RobotParams`, and `TopicBundle` (the recorded tables of one robot) |
 | `manifest.py` | `MetadataWriter`: reads and writes the episode YAML |
 | `folder_manager.py` | Paths of benchmarks, episodes and MCAP files under the data root; discovers the episodes of a benchmark |
 | `data_root.py` | The data root (`ARENA_DATA_DIR`, or the installed package data) and the latest benchmark |
