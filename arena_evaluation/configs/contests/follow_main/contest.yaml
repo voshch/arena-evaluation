@@ -1,0 +1,18 @@
+# Four follow planners: nav2 RPP, nav2 MPPI, DRL-VO and meshnav.
+- name: nav2_rpp
+  mobile:
+    driver: nav2
+    inter_planner: follow_point
+    params_overlay: follow_dynamic_rpp
+- name: nav2_mppi
+  mobile:
+    driver: nav2
+    inter_planner: follow_point
+    params_overlay: follow_dynamic
+    local_planner: mppi
+- name: drlvo
+  mobile:
+    driver: drl
+    planner: drlvo
+- name: meshnav
+  mobile: meshnav

@@ -39,6 +39,7 @@ from arena_evaluation.processing.metrics.common.zones import (
     ZoneGeometry,
     extract_zone_geometry,
 )
+from arena_evaluation.processing.metrics.edge_case.provenance import scenario_param_name
 from arena_evaluation.processing.pedestrian_frames import frames_of
 from arena_evaluation.storage.registry import MetricScope, define_metric
 from arena_evaluation.storage.schemas import AlignedEpisodeBundle
@@ -84,7 +85,7 @@ CONDITION_SUCCESS = define_metric(
 
 _ROBOT_DIR_PREFIX = re.compile(r"^env_\d+_")
 
-_wall_cache: dict[str, WallGrid | None] = {}
+_wall_cache: dict[tuple[str, float | None], WallGrid | None] = {}
 
 
 def bare_robot_name(robot_dir: str) -> str:
@@ -116,13 +117,22 @@ def load_zone_geometry(world_name: str) -> list[ZoneGeometry] | None:
     return zones
 
 
-def load_wall_grid(world_name: str) -> WallGrid | None:
-    """Wall cells of a world in the flattened map frame, None when the world asset is not available locally."""
-    if world_name in _wall_cache:
-        return _wall_cache[world_name]
+def occluder_height(episode: AlignedEpisodeBundle) -> float | None:
+    """Recorded sight-blocking height, None when absent or disabled."""
+    run = episode.run
+    name = None if run is None else scenario_param_name(run.modes, "sees.occluder_height", run.task_layer)
+    height = -1.0 if run is None or name is None else float(run.params.get(name, -1.0))
+    return height if height >= 0.0 else None
+
+
+def load_wall_grid(world_name: str, occluder_height: float | None = None) -> WallGrid | None:
+    """Sight-blocking cells of a world in the flattened map frame, None when the asset is unavailable."""
+    key = (world_name, occluder_height)
+    if key in _wall_cache:
+        return _wall_cache[key]
     flattened = _flattened_level(world_name)
-    walls = None if flattened is None else WallGrid.of_level(flattened)
-    _wall_cache[world_name] = walls
+    walls = None if flattened is None else WallGrid.of_level(flattened, occluder_height=occluder_height)
+    _wall_cache[key] = walls
     return walls
 
 
@@ -270,7 +280,7 @@ class ConditionComplianceCalculator(BaseMetricCalculator):
             pose_valid=bool(episode.start_pos),
             yaw=yaw,
             fleet=_resample_fleet(episode.fleet, t_ns, episode.robot_name or ""),
-            walls=load_wall_grid(self.world),
+            walls=load_wall_grid(self.world, occluder_height(episode)),
             clips=clips_on_axis(
                 peds_df,
                 episode.topics.get("pedestrian_gestures") if episode.topics else None,

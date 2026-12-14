@@ -1,6 +1,7 @@
 from .clearance_metrics import ClearanceMetricsCalculator
 from .collision_metrics import CollisionMetricsCalculator
 from .efficiency_metrics import PathEfficiencyCalculator
+from .follow_metrics import FollowMetricsCalculator
 from .motion_metrics import MotionMetricsCalculator
 from .path_metrics import PathMetricsCalculator
 from .pedestrian_path_metrics import PedestrianPathMetricsCalculator
@@ -16,6 +17,7 @@ __all__ = [
     "PathEfficiencyCalculator",
     "PedestrianPathMetricsCalculator",
     "ClearanceMetricsCalculator",
+    "FollowMetricsCalculator",
     "VlnMetricsCalculator",
     "TaskEventMetricsCalculator",
 ]

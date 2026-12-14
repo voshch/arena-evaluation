@@ -208,6 +208,14 @@ arena evaluation benchmark --suite characterization --contest characterization
 arena evaluation run --benchmark-dir <run_id> --report-manifest characterization
 ```
 
+### Follow suites
+
+`follow_benchmark` covers the follow scenarios, `follow_crowd` the airport crowd,
+and `follow_group` a group crossing between robot and target, all on seeds 0-4.
+`follow_noise` repeats `follow_benchmark` with observation noise of 0.3 m and
+delay of 0.5 s on every follow phase. The `follow_main` contest compares four
+planners.
+
 ### Landmark suite
 
 `landmarks` sends a jackal to named rooms of `hospital_1` (scenarios

@@ -146,7 +146,7 @@ def test_process_benchmark_force_process_recomputes_a_complete_episode(
             restricted=False,
         )
     ]
-    _wall_cache[WORLD] = None
+    _wall_cache[(WORLD, None)] = None
     folders, descriptor = _episode(tmp_path)
     episode_dir = folders.episode_dir("run", 0)
     shutil.copytree(pathlib.Path(descriptor.episode_dir), episode_dir)

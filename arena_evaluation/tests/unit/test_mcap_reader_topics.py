@@ -655,6 +655,7 @@ def _every_topic_bag(path: pathlib.Path) -> pathlib.Path:
                     _transform("map", "env_0/jackal/base_link", 4.0, 5.0, YAW_HALF_PI),
                     _transform("map", "env_0/map", 0.0, 0.0),
                     _transform("env_0/jackal/odom", "env_0/jackal/base_link", 9.0, 9.0),
+                    _transform("map", "env_0/alice/base_link", 3.0, 4.0),
                 ]
             },
             4 * SEC,
@@ -906,13 +907,20 @@ def test_tf_keeps_every_transform_and_extracts_map_to_base_ground_truth(
     _, bundles = every_topic
     jackal = bundles["env_0_jackal"]
 
-    assert len(jackal.tf.collect()) == 3
+    assert len(jackal.tf.collect()) == 4
     assert len(jackal.tf_static.collect()) == 3
     tracks = jackal.robot_tracks.collect()
     assert tracks.select("t_ns", "x", "y", "yaw", "pose_source").rows() == [
         (0, 0.0, 0.0, 0.0, "tf_gt"),
         (4 * SEC, 4.0, 5.0, pytest.approx(math.pi / 2), "tf_gt"),
     ]
+
+
+def test_pedestrian_base_frames_are_not_robot_tracks(every_topic: tuple[pathlib.Path, dict]):
+    out, bundles = every_topic
+
+    assert "env_0_alice" not in bundles
+    assert pl.read_parquet(out / "robot_tracks.parquet")["robot_id"].unique().to_list() == ["env_0_jackal"]
 
 
 def test_reader_rejects_a_directory_without_bags(tmp_path: pathlib.Path):

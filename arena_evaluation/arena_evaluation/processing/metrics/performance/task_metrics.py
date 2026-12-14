@@ -7,7 +7,7 @@ import numpy as np
 import polars as pl
 from arena_simulation_setup.shared.conditions import EpisodeCondition
 from arena_simulation_setup.shared.judge import ConditionMonitor, PhaseMonitor, Zones
-from arena_simulation_setup.shared.task import GoToPhase, TaskPhase
+from arena_simulation_setup.shared.task import FollowPhase, GoToPhase, TaskPhase
 from arena_simulation_setup.utils.geometry import Orientation, Pose, Position
 
 from arena_evaluation.processing.metrics.base import BaseMetricCalculator, Direction
@@ -22,6 +22,7 @@ from arena_evaluation.processing.metrics.ecological.condition_metrics import (
     clips_on_axis,
     load_wall_grid,
     load_zone_geometry,
+    occluder_height,
     robot_holding_series,
 )
 from arena_evaluation.processing.metrics.ecological.mechanism_common import (
@@ -136,6 +137,38 @@ def _zones_for_world(world: str | None) -> list[ZoneGeometry] | None:
     return world_cache[world]
 
 
+def replay_context(
+    calculator: BaseMetricCalculator,
+    episode: AlignedEpisodeBundle,
+    events: pl.DataFrame,
+    poses: pl.DataFrame,
+    zones: list[ZoneGeometry],
+    robot: str,
+) -> EvalContext:
+    """Judge samples of the robot's sorted `task_pose` stream with the recorded pedestrians, fleet, clips and wall grid."""
+    t_ns = poses["t_ns"].to_numpy()
+    gestures = episode.topics.get("pedestrian_gestures") if episode.topics else None
+    peds_df = calculator.native_ped_frame(episode)
+    peds_frames = frames_of(peds_df) if peds_df is not None and len(peds_df) > 0 else []
+    return EvalContext(
+        events=events,
+        t_ns=t_ns,
+        pos_x=poses["pos_x"].to_numpy(),
+        pos_y=poses["pos_y"].to_numpy(),
+        data=poses,
+        zones_by_name={zone.name: zone for zone in zones},
+        entity_roster=entity_roster(episode.semantic_snapshot),
+        ped_roster=ped_roster(peds_df),
+        yaw=poses["yaw"].to_numpy(),
+        fleet=resample_fleet(episode.fleet, t_ns, robot),
+        walls=load_wall_grid(calculator.world, occluder_height(episode)) if calculator.world else None,
+        clips=clips_on_axis(peds_df, gestures, t_ns),
+        holding=robot_holding_series(events, robot),
+        peds_frames=peds_frames,
+        peds_times=np.array([int(frame["t_ns"][0]) for frame in peds_frames], dtype=np.int64),
+    )
+
+
 class TaskReplayCalculator(BaseMetricCalculator):
     """Replays the robot's recorded phases with the shared judge and compares its verdicts to the recorded ones."""
 
@@ -192,26 +225,7 @@ class TaskReplayCalculator(BaseMetricCalculator):
 
         poses = poses.sort("t_ns")
         t_ns = poses["t_ns"].to_numpy()
-        gestures = episode.topics.get("pedestrian_gestures") if episode.topics else None
-        peds_df = self.native_ped_frame(episode)
-        peds_frames = frames_of(peds_df) if peds_df is not None and len(peds_df) > 0 else []
-        ctx = EvalContext(
-            events=events,
-            t_ns=t_ns,
-            pos_x=poses["pos_x"].to_numpy(),
-            pos_y=poses["pos_y"].to_numpy(),
-            data=poses,
-            zones_by_name={zone.name: zone for zone in zones},
-            entity_roster=entity_roster(snapshot),
-            ped_roster=ped_roster(peds_df),
-            yaw=poses["yaw"].to_numpy(),
-            fleet=resample_fleet(episode.fleet, t_ns, robot),
-            walls=load_wall_grid(self.world),
-            clips=clips_on_axis(peds_df, gestures, t_ns),
-            holding=robot_holding_series(events, robot),
-            peds_frames=peds_frames,
-            peds_times=np.array([int(frame["t_ns"][0]) for frame in peds_frames], dtype=np.int64),
-        )
+        ctx = replay_context(self, episode, events, poses, zones, robot)
         spans = _active_phase_spans(robot_series, int(t_ns[-1]) + 1)
         disagreements = _replay_phases(
             phases,
@@ -252,7 +266,7 @@ def _replay_phase_step(
             phase = attrs.evolve(phase, pose=Pose(Position(x, y), Orientation.from_yaw(yaw)))
             monitor.phase = phase
         closing = i == hi - 1 and index in met | failed
-        action_done = None if isinstance(phase, GoToPhase) else closing
+        action_done = None if isinstance(phase, (FollowPhase, GoToPhase)) else closing
         signal = phase.signal if isinstance(phase, GoToPhase) and phase.signal and closing else None
         for cond, cmon in scoped:
             first = cond.get("from", 0) or 0
@@ -269,11 +283,15 @@ def _replay_phase_step(
     if index in met:
         if monitor.misfire is not None:
             return [f"phase {index} recorded as met but {monitor.misfire} in replay"]
+        if monitor.lost:
+            return [f"phase {index} recorded as met but lost in replay"]
         if not replay_met:
             return [f"phase {index} recorded as met but not met in replay"]
         return []
     if index in failed:
         return [f"phase {index} recorded as failed but met in replay"] if replay_met else []
+    if index not in dropped and monitor.lost:
+        return [f"phase {index} lost in replay but still pending in the record"]
     if index not in dropped and replay_met:
         return [f"phase {index} met in replay but still pending in the record"]
     return []
