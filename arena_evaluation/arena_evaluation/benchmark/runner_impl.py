@@ -397,7 +397,7 @@ class _RunnerEnvMixin(_RunnerHost):
             await self._release_recorder_hold(env_id)
 
     async def _acquire_recorder_hold(self, env_id: int) -> None:
-        if env_id in self._recorder_held:
+        if env_id in self._recorder_held or not self._hold_client.client.service_is_ready():
             return
         self._recorder_held.add(env_id)
         req = LifecycleHold.Request(
@@ -406,12 +406,18 @@ class _RunnerEnvMixin(_RunnerHost):
             reason=f"recorder_{env_id}",
         )
         with contextlib.suppress(Exception):
-            await asyncio.wait_for(self._hold_client.call_timeout(req, timeout_sec=5.0), timeout=6.0)
+            await self._await_alive(
+                asyncio.wait_for(self._hold_client.call_timeout(req, timeout_sec=5.0), timeout=6.0),
+                env_id=env_id,
+                what=f"acquire recorder hold on env {env_id}",
+            )
 
     async def _release_recorder_hold(self, env_id: int) -> None:
         if env_id not in self._recorder_held:
             return
         self._recorder_held.discard(env_id)
+        if not self._hold_client.client.service_is_ready():
+            return
         req = LifecycleHold.Request(
             action=LifecycleHold.Request.RELEASE,
             caller_id=self.get_fully_qualified_name(),
