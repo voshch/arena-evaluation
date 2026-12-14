@@ -21,6 +21,7 @@ from arena_evaluation.processing.metrics.registry import (
     load_metric_definitions,
 )
 from arena_evaluation.processing.metrics.safety.contact_attribution import (
+    FREEZE_WINDOW_S,
     POST_CONTACT_WINDOW_S,
     PRE_CONTACT_WINDOW_S,
     ROBOT_COLLISION_CONTACTS_TOPIC,
@@ -417,6 +418,7 @@ class ScopedEvaluator:
         if contact_windows.is_empty():
             return []
         pre_s = float(self.metrics_config.get("pre_contact_window_s", PRE_CONTACT_WINDOW_S))
+        freeze_s = float(self.metrics_config.get("freeze_window_s", FREEZE_WINDOW_S))
         post_s = float(self.metrics_config.get("post_contact_window_s", POST_CONTACT_WINDOW_S))
         common = {"run_id": run_id, "episode_id": int(episode_id), "robot_id": robot_id}
         slices: list[ScopeSlice] = []
@@ -443,11 +445,12 @@ class ScopedEvaluator:
                         "obstacle_id": actor,
                         "static_point": None if kind in (ACTOR_PEDESTRIAN, ACTOR_ROBOT) else static_point_of(_float(row["obstacle_x"]), _float(row["obstacle_y"])),
                         "pre_contact_window_s": pre_s,
+                        "freeze_window_s": freeze_s,
                         "post_contact_window_s": post_s,
                     },
                     self._window_episode(
                         materialized,
-                        onset - round(pre_s * NS_PER_S),
+                        onset - round(max(pre_s, freeze_s) * NS_PER_S),
                         end + round(post_s * NS_PER_S),
                         actor,
                         kind,
