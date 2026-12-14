@@ -2,7 +2,9 @@ import argparse
 import contextlib
 import os
 import pathlib
+import re
 import sys
+from collections.abc import Mapping
 
 import polars as pl
 import polars.exceptions
@@ -498,30 +500,45 @@ Examples:
                 vector_formats=tuple(name for name in requested_exports if name in ("svg", "pdf")),
             )
             if args.tables_only:
-                builder.build_tables()
+                table_failures = builder.build_tables().checks.failures
+                for failure in table_failures:
+                    print(f"Error: table {failure.plot_id!r} not exported ({failure.stage.value}): {failure.detail}", file=sys.stderr)
                 try:
                     exported_tables = builder.export_tables(formats=table_formats or ("parquet",))
-                except RuntimeError as exc:
+                except (RuntimeError, ValueError) as exc:
                     print(f"Error: {exc}", file=sys.stderr)
                     return 1
                 print(f"Exported {len(exported_tables.tables)} table(s) to {exported_tables.output_dir}")
+                if table_failures:
+                    return 1
             else:
                 builder.build()
                 if "latex" in requested_exports:
                     latex = builder.export_latex(builder.output_dir / "report.tex")
                     print(f"Exported {len(latex.tables)} table(s) and {len(latex.figures)} figure(s) to {latex.path}")
-                    if latex.tables:
-                        per_table_formats = table_formats or ("latex",)
-                        exported_tables = builder.export_tables(formats=per_table_formats)
-                        print(f"Exported {len(exported_tables.tables)} individual table file set(s) to {exported_tables.output_dir}")
-                elif table_formats:
-                    exported_tables = builder.export_tables(formats=table_formats)
-                    print(f"Exported {len(exported_tables.tables)} table(s) to {exported_tables.output_dir}")
+                if table_formats:
+                    try:
+                        exported_tables = builder.export_tables(formats=table_formats)
+                    except (RuntimeError, ValueError) as exc:
+                        print(f"No table files exported: {exc}", file=sys.stderr)
+                    else:
+                        print(f"Exported {len(exported_tables.tables)} table(s) to {exported_tables.output_dir}")
         print("Report generation complete.")
 
     if profiler is not None:
         profiler.write_summary()
     return 1 if failed else 0
+
+
+def _typed_param(value: str, declared: object) -> str | int | float | bool:
+    """The value a ``--param`` string spells, kept as text for a parameter declared ``string``."""
+    if isinstance(declared, Mapping) and declared.get("type") == "string":
+        return value
+    if re.fullmatch(r"[+-]?\d+", value):
+        return int(value)
+    if re.fullmatch(r"[+-]?(\d+\.\d*|\.?\d+)([eE][+-]?\d+)?", value):
+        return float(value)
+    return {"true": True, "false": False}.get(value.lower(), value)
 
 
 def _parse_cli_params(raw_params: list[str] | None) -> dict[str, str]:
@@ -555,12 +572,6 @@ def _run_query_command(args: argparse.Namespace) -> int:
         if not has_star_schema(d):
             print(f"Error: benchmark {d} has no Star Schema tables.", file=sys.stderr)
             return 1
-        if not has_fact_tables(d):
-            print(
-                f"Error: benchmark {d} is missing fact_* tables; compute values through extract/process before exporting.",
-                file=sys.stderr,
-            )
-            return 1
 
     try:
         params = _parse_cli_params(args.param)
@@ -572,30 +583,35 @@ def _run_query_command(args: argparse.Namespace) -> int:
     try:
         if args.stored_query is not None:
             decl = QueryCatalog(run_dir=first_dir).get_query(args.stored_query)
-            sql_text = decl.render_sql(params or None)
+            sql_text = decl.render_sql({key: _typed_param(value, decl.parameters.get(key)) for key, value in params.items()})
             default_stem = decl.name
             default_caption = decl.title or decl.name
         else:
             raw_sql = str(args.sql)
-            sql_path = pathlib.Path(raw_sql)
-            sql_source = sql_path.read_text(encoding="utf-8") if sql_path.is_file() else raw_sql
+            sql_path = pathlib.Path(raw_sql) if raw_sql.endswith(".sql") else None
+            sql_source = sql_path.read_text(encoding="utf-8") if sql_path is not None else raw_sql
             if params:
-                decl = QueryDeclaration(name="ad_hoc", description="", sql=sql_source, parameters=params)
-                sql_text = decl.render_sql(params)
+                values = {key: _typed_param(value, None) for key, value in params.items()}
+                sql_text = QueryDeclaration(name="ad_hoc", description="", sql=sql_source, parameters=values).render_sql()
             else:
                 sql_text = validate_readonly_sql(sql_source)
-            default_stem = sql_path.stem if sql_path.is_file() else "query"
+            default_stem = sql_path.stem if sql_path is not None else "query"
             default_caption = args.name or default_stem
 
         frames: list[pl.DataFrame] = []
         for bench_dir in benchmark_dirs:
             catalog = BenchmarkCatalog.open(bench_dir)
-            df = PolarsSQLEngine(catalog).query(sql_text)
+            engine = PolarsSQLEngine(catalog)
+            if not has_fact_tables(bench_dir):
+                if engine.reads_fact_tables(sql_text):
+                    raise ValueError(f"benchmark {bench_dir} has no fact_* tables, which this query reads; run `arena evaluation process` first.")
+                print(f"Warning: benchmark {bench_dir} has no fact_* tables, so only its dimension and telemetry tables hold data. `arena evaluation process` adds the metrics.", file=sys.stderr)
+            df = engine.query(sql_text)
             if len(benchmark_dirs) > 1:
                 df = df.with_columns(pl.lit(bench_dir.name).alias("run"))
             frames.append(df)
         result_df = frames[0] if len(frames) == 1 else pl.concat(frames, how="diagonal_relaxed")
-    except (ValueError, KeyError, OSError, RuntimeError, polars.exceptions.PolarsError) as exc:
+    except (ValueError, TypeError, KeyError, OSError, RuntimeError, polars.exceptions.PolarsError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 

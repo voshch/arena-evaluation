@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import difflib
+import pathlib
 import re
 from typing import Annotated, Any, Final, Literal
 
@@ -72,6 +73,13 @@ def _column_candidates(catalog: BenchmarkCatalog, message: str, sql: str) -> lis
     if source is not None and source.group(1) in catalog.table_names():
         return catalog.get_table(source.group(1)).collect_schema().names()
     return sorted({name for table in catalog.table_names() for name in catalog.get_table(table).collect_schema().names()})
+
+
+def _fact_warnings(benchmark_path: pathlib.Path) -> list[str]:
+    """The warning that a run has no metric values yet, empty once it has fact_* tables."""
+    if has_fact_tables(benchmark_path):
+        return []
+    return [f"run {benchmark_path.name!r} has no fact_* tables, so only its dimension and telemetry tables hold data. evaluation_process adds the metrics."]
 
 
 def _query_error(exc: Exception, catalog: BenchmarkCatalog, sql: str) -> ToolError:
@@ -154,12 +162,7 @@ def evaluation_query(
     if not has_star_schema(benchmark_path):
         raise ToolError(
             f"run {benchmark_path.name!r} has no Star Schema tables",
-            hint="run extract and process before exporting",
-        )
-    if not has_fact_tables(benchmark_path):
-        raise ToolError(
-            f"run {benchmark_path.name!r} is missing fact_* tables; compute values through extract/process before exporting",
-            hint="evaluation_process (or `arena evaluation process`) builds fact_* tables",
+            hint="evaluation_process builds them",
         )
     catalog = BenchmarkCatalog.open(benchmark_path)
     engine = PolarsSQLEngine(catalog)
@@ -276,6 +279,7 @@ def evaluation_query(
         "artifact_path": str(rec.artifact_path) if rec is not None and rec.artifact_path is not None else None,
         "data": preview.to_dicts(),
         **({"derived_table": derived_info["table_name"]} if derived_info else {}),
+        **({"warnings": warnings} if (warnings := _fact_warnings(benchmark_path)) else {}),
     }
 
 
@@ -400,7 +404,7 @@ def evaluation_evidence(
     }
 
 
-@domain.tool(read_only=False, destructive=False, idempotent=True)
+@domain.tool(read_only=False, destructive=True, idempotent=True)
 def evaluation_query_export(
     run_id: OptionalRunId = None,
     query: Annotated[str | None, pydantic.Field(description="Ad-hoc read-only SQL query to export")] = None,
@@ -452,12 +456,7 @@ def evaluation_query_export(
     if not has_star_schema(benchmark_path):
         raise ToolError(
             f"run {benchmark_path.name!r} has no Star Schema tables",
-            hint="run extract and process before exporting",
-        )
-    if not has_fact_tables(benchmark_path):
-        raise ToolError(
-            f"run {benchmark_path.name!r} is missing fact_* tables; compute values through extract/process before exporting",
-            hint="evaluation_process (or `arena evaluation process`) builds fact_* tables",
+            hint="evaluation_process builds them",
         )
 
     catalog = BenchmarkCatalog.open(benchmark_path)
@@ -499,6 +498,12 @@ def evaluation_query_export(
                 ) from exc
         default_stem = "query"
         default_caption = name or "query"
+
+    if not has_fact_tables(benchmark_path) and engine.reads_fact_tables(sql_to_run):
+        raise ToolError(
+            f"run {benchmark_path.name!r} has no fact_* tables, which this query reads",
+            hint="evaluation_process builds them",
+        )
 
     stem = component(name or default_stem, "name")
     try:
@@ -561,4 +566,5 @@ def evaluation_query_export(
         "row_count": frame.height,
         "columns": list(frame.columns),
         "export_paths": export_paths,
+        **({"warnings": warnings} if (warnings := _fact_warnings(benchmark_path)) else {}),
     }

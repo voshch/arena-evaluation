@@ -434,29 +434,70 @@ def test_default_format_is_parquet_and_latex_row_guard(tmp_path: pathlib.Path) -
         _ = export_frame(oversized, tmp_path / "too_big.tex", "latex")
 
 
-def test_missing_fact_tables_reports_clear_error(tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:
-    """Running query export before extract/process creates fact_* tables reports a clear error."""
-    from arena_evaluation.cli import _main_impl
+def test_an_extracted_run_exports_its_dimensions_and_refuses_fact_queries(tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:
+    bench_dir = _write_run(tmp_path)
+    for table in bench_dir.glob("episodes/*/metrics/fact_*.parquet"):
+        table.unlink()
+    command = ["query", "--benchmark-dir", str(bench_dir), "--output-dir", str(tmp_path / "out"), "--name", "result", "--sql"]
 
-    unprocessed = tmp_path / "unprocessed_run"
-    unprocessed.mkdir()
-    pl.DataFrame({"episode_id": ["ep_000"]}).write_parquet(unprocessed / "dim_episodes.parquet")
+    assert _main_impl([*command, "SELECT episode_id FROM dim_episodes"]) == 0
+    assert pl.read_parquet(tmp_path / "out" / "result.parquet").height == len(_BENCH_ROWS)
+    assert "Warning: " in capsys.readouterr().err
+    for table in ("fact_episodes", "v_episode_summary"):
+        assert _main_impl([*command, f"SELECT episode_id FROM {table}"]) == 1
+        assert "has no fact_* tables" in capsys.readouterr().err
 
-    rc = _main_impl(
-        [
-            "query",
-            "--benchmark-dir",
-            str(unprocessed),
-            "--sql",
-            "SELECT * FROM dim_episodes",
-            "--output-dir",
-            str(tmp_path / "out"),
-        ]
+
+@pytest.mark.parametrize(
+    ("source", "params", "rows"),
+    [
+        (["--sql", "SELECT episode_id FROM fact_episodes WHERE episode_id >= :first"], ["first=2"], 2),
+        (["--sql", "SELECT planner FROM dim_episodes WHERE planner = :planner"], ["planner=dwb"], 2),
+        (["--sql", "SELECT " + ", ".join(f"episode_id AS c{i}" for i in range(60)) + " FROM dim_episodes"], [], 4),
+        (["--stored-query", "near_miss_encounter_spikes"], ["max_clearance_m=0.5"], None),
+    ],
+    ids=["integer", "string", "sql_longer_than_a_file_name", "declared_float"],
+)
+def test_query_takes_typed_params_and_long_sql(tmp_path: pathlib.Path, source: list[str], params: list[str], rows: int | None) -> None:
+    bench_dir = _write_run(tmp_path)
+    flags = [flag for param in params for flag in ("--param", param)]
+
+    assert _main_impl(["query", "--benchmark-dir", str(bench_dir), "--output-dir", str(tmp_path / "out"), "--name", "result", *source, *flags]) == 0
+
+    frame = pl.read_parquet(tmp_path / "out" / "result.parquet")
+    assert rows is None or frame.height == rows
+
+
+def test_query_reports_a_wrong_param_type_and_a_nested_column(tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:
+    bench_dir = _write_run(tmp_path)
+    command = ["query", "--benchmark-dir", str(bench_dir), "--output-dir", str(tmp_path / "out")]
+
+    assert _main_impl([*command, "--stored-query", "telemetry_slice", "--param", "episode_id=first"]) == 1
+    assert "expects type 'integer'" in capsys.readouterr().err
+    assert _main_impl([*command, "--sql", "SELECT planner, ARRAY_AGG(episode_id) AS ids FROM dim_episodes GROUP BY planner", "--export", "csv"]) == 1
+    assert "nested column(s) ['ids']" in capsys.readouterr().err
+
+
+def test_tables_only_names_a_table_that_failed(tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:
+    bench_dir = _write_run(tmp_path)
+    manifest = tmp_path / "tables.yaml"
+    manifest.write_text(
+        _TABLES_MANIFEST_YAML
+        + """\
+  - id: broken_table
+    title: Broken Table
+    type: table
+    data:
+      query: SELECT no_such_column FROM v_episode_summary
+    channels:
+      x: no_such_column
+"""
     )
-    assert rc == 1
-    captured = capsys.readouterr()
-    assert "missing fact_* tables" in captured.err
-    assert "extract/process" in captured.err
+
+    assert _main_impl(["report", "--benchmark-dir", str(bench_dir), "--report-manifest", str(manifest), "--output-dir", str(tmp_path / "out"), "--tables-only"]) == 1
+
+    assert "table 'broken_table' not exported" in capsys.readouterr().err
+    assert (tmp_path / "out" / "reports" / "bench3_tables" / "exports" / "tables" / "planner_summary.parquet").is_file()
 
 
 def test_cli_report_tables_only_no_tables_returns_nonzero_without_traceback(tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -483,3 +524,20 @@ def test_cli_report_tables_only_no_tables_returns_nonzero_without_traceback(tmp_
     )
     assert rc == 1
     assert "Error:" in capsys.readouterr().err
+
+
+def test_mcp_query_and_export_warn_on_a_run_without_facts(tmp_path: pathlib.Path) -> None:
+    pytest.importorskip("arena_mcp")
+    from arena_evaluation.mcp.query import evaluation_query, evaluation_query_export
+
+    _write_run(tmp_path, "processed")
+    extracted = _write_run(tmp_path, "extracted")
+    for table in extracted.glob("episodes/*/metrics/fact_*.parquet"):
+        table.unlink()
+    sql = "SELECT episode_id FROM dim_episodes"
+    with _arena_data_dir(tmp_path):
+        assert "warnings" not in evaluation_query(run_id="processed", query=sql)
+        assert "warnings" not in evaluation_query_export(run_id="processed", query=sql)
+        for result in (evaluation_query(run_id="extracted", query=sql), evaluation_query_export(run_id="extracted", query=sql)):
+            assert result["row_count"] == len(_BENCH_ROWS)
+            assert result["warnings"] == ["run 'extracted' has no fact_* tables, so only its dimension and telemetry tables hold data. evaluation_process adds the metrics."]

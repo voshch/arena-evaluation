@@ -154,6 +154,9 @@ def export_frame(
     validated = _checked_table_formats((fmt,))[0]
     if df.width == 0:
         raise ValueError("Cannot export a DataFrame with zero columns.")
+    nested = [name for name, dtype in df.schema.items() if dtype.is_nested()]
+    if nested and validated != "parquet":
+        raise ValueError(f"{validated} export cannot hold the nested column(s) {nested}; export to parquet, or unnest them in the query.")
     target = pathlib.Path(output_path)
     target.parent.mkdir(parents=True, exist_ok=True)
 

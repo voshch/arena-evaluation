@@ -137,6 +137,12 @@ class PolarsSQLEngine:
             raise SQLGuardError(f"Cannot overwrite protected catalog table or view '{name}'.")
         self.catalog.register_table(name, frame)
 
+    def reads_fact_tables(self, sql: str) -> bool:
+        """True when ``sql`` names a fact table or a view built on them."""
+        _, masked = _scrub_sql(sql)
+        words = set(_WORD_TOKEN_RE.findall(masked))
+        return any(name in words for name in self.catalog.table_names() if name.startswith(("fact_", "v_")))
+
     def query_lazy(self, sql: str) -> pl.LazyFrame:
         """Validate ``sql`` and return a lazy Polars execution plan."""
         validated = normalize_sql_scientific_notation(validate_readonly_sql(sql))

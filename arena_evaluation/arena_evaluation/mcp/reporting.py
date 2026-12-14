@@ -546,7 +546,7 @@ def _write_exports(
     if table_formats:
         try:
             table_exports = builder.export_tables(exports_dir / "tables", formats=table_formats)
-        except RuntimeError as exc:
+        except (RuntimeError, ValueError) as exc:
             if wanted & {"csv", "parquet"}:
                 warnings.append(f"table export produced no files ({exc})")
         else:

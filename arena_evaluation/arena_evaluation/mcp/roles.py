@@ -164,6 +164,7 @@ ROLES: Final[dict[str, dict[str, Any]]] = {
 AGENT_AREA_TOOLS: Final[dict[str, str]] = {
     "evaluation_finding_status": "analysis",
     "evaluation_finding_attach": "analysis",
+    "evaluation_query_export": "analysis",
     "evaluation_query_save": "analysis",
     "evaluation_refresh_table": "analysis",
     "evaluation_render_plot": "analysis",
