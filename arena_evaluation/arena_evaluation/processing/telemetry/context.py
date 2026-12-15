@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from typing import TYPE_CHECKING, Any, Protocol, cast
@@ -168,30 +169,62 @@ def record_semantics(sink: TableSink, envelope: Envelope[SemanticSnapshot]) -> N
 
 
 class PlanRecorder:
-    """Writes each global plan as numbered waypoint rows, one plan per message and robot."""
+    """Writes each global plan as numbered waypoint rows and a per-plan summary row."""
 
     def __init__(self, sink: TableSink) -> None:
         self._sink = sink
         self._plan_counts: defaultdict[RobotRef, int] = defaultdict(int)
+        self._last_len: dict[RobotRef, float] = {}
 
     def record(self, envelope: Envelope[Path]) -> None:
         if envelope.ref is None:
             raise ValueError("PlanRecorder requires an envelope with a RobotRef")
         plan_id = self._plan_counts[envelope.ref]
         self._plan_counts[envelope.ref] += 1
+        n_pts = 0
+        plan_len_m = 0.0
+        first_x = 0.0
+        first_y = 0.0
+        prev_x = 0.0
+        prev_y = 0.0
         for waypoint_idx, stamped in enumerate(envelope.body.poses):
             pose = stamped.pose
+            x = float(pose.position.x)
+            y = float(pose.position.y)
+            if waypoint_idx == 0:
+                first_x, first_y = x, y
+            else:
+                plan_len_m += math.hypot(x - prev_x, y - prev_y)
+            prev_x, prev_y = x, y
+            n_pts = waypoint_idx + 1
             self._sink.append(
                 "robot_plans",
                 robot_row(
                     envelope,
                     plan_id=plan_id,
                     waypoint_idx=waypoint_idx,
-                    x=float(pose.position.x),
-                    y=float(pose.position.y),
+                    x=x,
+                    y=y,
                     yaw=yaw_from_orientation(pose.orientation),
                 ),
             )
+        plan_straight_m = math.hypot(prev_x - first_x, prev_y - first_y) if n_pts >= 2 else 0.0
+        plan_tortuosity = plan_len_m / max(plan_straight_m, 0.1) if n_pts >= 2 else None
+        prev_len = self._last_len.get(envelope.ref)
+        plan_len_delta_m = None if prev_len is None else plan_len_m - prev_len
+        self._last_len[envelope.ref] = plan_len_m
+        self._sink.append(
+            "robot_plan_summary",
+            robot_row(
+                envelope,
+                plan_id=plan_id,
+                plan_n_pts=n_pts,
+                plan_len_m=plan_len_m,
+                plan_straight_m=plan_straight_m,
+                plan_tortuosity=plan_tortuosity,
+                plan_len_delta_m=plan_len_delta_m,
+            ),
+        )
 
 
 def record_characterization_phase(sink: TableSink, envelope: Envelope[RosString]) -> None:
