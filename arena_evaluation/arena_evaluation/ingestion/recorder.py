@@ -374,6 +374,7 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
         self.is_shutting_down = False
         self.episodes_recorded = 0
         self._seen_episodes = set()
+        self._runner_driven = False
         self._record_history: dict[int, dict[int, EpisodeRecord]] = {}
         self._written_records: set[tuple[int, int]] = set()
         self.recorded_topics: set[str] = set()
@@ -747,6 +748,7 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
         episode_id = int(request.episode_id)
         command = request.command
         if command == request.COMMAND_START:  # pyright: ignore[reportAttributeAccessIssue]
+            self._runner_driven = True
             self._log_info(f"start_episode service called: episode_id={episode_id}")
             self._begin_episode(episode_id, source="runner")
             response.success = True
@@ -774,6 +776,8 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
         if msg.episode_id not in self._seen_episodes and outcome_state == EpisodeRecord.RUNNING:
             self._begin_episode(msg.episode_id, source="episode_record")
         self._ingest_record(msg)
+        if outcome_state in _TERMINAL_OUTCOMES and not self._runner_driven and int(msg.episode_id) == self.current_sim_episode_id:
+            self._close_current_writer()
 
     def episode_record_history_callback(self, msg: EpisodeRecord):
         """Keep every record of the env's latched history, writing those of the episode being recorded."""

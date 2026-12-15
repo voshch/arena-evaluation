@@ -74,7 +74,7 @@ _UNMAPPED_FRAMES = ("", "map")
 _ALIGNED_TOLERANCE = 1e-6
 _MAP_PARENT = pl.col("parent_frame").is_in(list(_UNMAPPED_FRAMES))
 _CHILD_ENVIRONMENT = pl.col("child_frame").str.extract(r"(env_\d+)", 1)
-# Stored tables whose x/y columns are map-frame positions. Odometry is map-aligned in this runtime: the recorded map -> odom transform is the identity.
+# Stored tables whose x/y columns are map-frame positions.
 # The engine's agent states are already in the environment frame, so they are not listed.
 _POSITION_COLUMNS: dict[str, tuple[str, str]] = {
     "robot_tracks": ("x", "y"),
@@ -444,10 +444,12 @@ def _check_map_frames(
 
 def align_to_environment(out_dir: pathlib.Path, pedestrian_frames: Mapping[tuple[str, str], frozenset[str]], base_frames: frozenset[str] = LEGACY_BASE_FRAMES) -> None:
     """Move the map-frame positions of the stored tables into their environment frame, once, in place."""
+    transforms = _map_parented_transforms(out_dir)
+    _place_odometry_in_map(out_dir, transforms, base_frames)
     anchors = _env_anchors(_lazy_table(out_dir, "tf"), _lazy_table(out_dir, "tf_static"), base_frames)
     if not anchors:
         return
-    _refuse_rotated_or_unaligned_frames(out_dir, anchors)
+    _refuse_rotated_frames(transforms, anchors)
     for env_id in sorted({env_id for env_id, _robot_id in _robot_refs(out_dir)}):
         if env_id not in anchors:
             raise ValueError(f"{env_id}: no map -> {env_id}/map anchor in tf_static, anchors recorded: {dict(sorted(anchors.items()))}")
@@ -555,9 +557,8 @@ def _map_parented_transforms(out_dir: pathlib.Path) -> pl.DataFrame | None:
     return transforms.with_columns(pl.Series("yaw_deg", yaw_deg))
 
 
-def _refuse_rotated_or_unaligned_frames(out_dir: pathlib.Path, anchors: Mapping[str, list[Anchor]]) -> None:
-    """Refuse the recorded map frames a translation-only alignment cannot place: a rotated environment frame, or an odometry frame that is not the map frame."""
-    transforms = _map_parented_transforms(out_dir)
+def _refuse_rotated_frames(transforms: pl.DataFrame | None, anchors: Mapping[str, list[Anchor]]) -> None:
+    """Refuse a rotated environment frame, which a translation-only alignment cannot place."""
     if transforms is None:
         return
     for env_id in anchors:
@@ -565,10 +566,74 @@ def _refuse_rotated_or_unaligned_frames(out_dir: pathlib.Path, anchors: Mapping[
         if rotated.height > 0:
             yaw_deg = float(rotated["yaw_deg"][0])
             raise ValueError(f"{env_id}: the recorded map -> {env_id}/map transform is rotated ({yaw_deg:.3f} deg); only translated environment frames are supported")
-    unaligned = transforms.filter(pl.col("child_frame").str.contains("odom") & ((pl.col("tx").abs() > _ALIGNED_TOLERANCE) | (pl.col("ty").abs() > _ALIGNED_TOLERANCE) | (pl.col("yaw_deg").abs() > _ALIGNED_TOLERANCE)))
-    if unaligned.height:
-        row = unaligned.row(0, named=True)
-        raise ValueError(f"{row['child_frame']}: the recorded map -> odom transform is not the identity (translation {row['tx']}, {row['ty']}; yaw {row['yaw_deg']:.3f} deg), so odometry and ground truth cannot be placed in the environment frame by the anchor alone")
+
+
+def _place_odometry_in_map(out_dir: pathlib.Path, transforms: pl.DataFrame | None, base_frames: frozenset[str]) -> None:
+    """Move each robot's odometry, and its ground truth when recorded under its odom frame, by the map -> odom translation in effect at each row."""
+    offsets = _odom_offsets(transforms)
+    if not offsets:
+        return
+    for name in ("robot_odom", "robot_odom_controller"):
+        _shift_robot_columns(out_dir / f"{name}.parquet", ("odom_x", "odom_y"), offsets)
+    parents = _ground_truth_parents(out_dir, base_frames)
+    for robot_id in offsets:
+        if "odom" in parents.get(robot_id, set()) and len(parents[robot_id]) > 1:
+            raise ValueError(f"{robot_id}: ground truth is recorded under {sorted(parents[robot_id])} while its map -> odom transform is not the identity, so its track cannot be placed in the map frame")
+    odom_parented = {robot_id: shifts for robot_id, shifts in offsets.items() if parents.get(robot_id) == {"odom"}}
+    _shift_robot_columns(out_dir / "robot_tracks.parquet", ("x", "y"), odom_parented)
+
+
+def _odom_offsets(transforms: pl.DataFrame | None) -> dict[str, list[Anchor]]:
+    """The map -> odom translations of every robot whose odom frame is not the map frame, in time order."""
+    if transforms is None:
+        return {}
+    odom = transforms.filter(pl.col("child_frame").str.contains("odom")).sort("t_ns")
+    rotated = odom.filter(pl.col("yaw_deg").abs() > _ALIGNED_TOLERANCE).head(1)
+    if rotated.height:
+        row = rotated.row(0, named=True)
+        raise ValueError(f"{row['child_frame']}: the recorded map -> odom transform is rotated ({row['yaw_deg']:.3f} deg); only translated odometry frames are supported")
+    offsets: defaultdict[str, list[Anchor]] = defaultdict(list)
+    for child, t_ns, tx, ty in odom.select("child_frame", "t_ns", "tx", "ty").iter_rows():
+        moved = abs(tx) > _ALIGNED_TOLERANCE or abs(ty) > _ALIGNED_TOLERANCE
+        env_id = env_id_in(child)
+        if env_id is None or len(topic_parts(child)) < 2:
+            if moved:
+                raise ValueError(f"{child}: the recorded map -> odom transform is not the identity (translation {tx}, {ty}) and the frame names no robot")
+            continue
+        shifts = offsets[robot_id_of(topic_parts(child), env_id)]
+        if not shifts or shifts[-1][1:] != (tx, ty):
+            shifts.append((t_ns, tx, ty))
+    return {robot_id: shifts for robot_id, shifts in offsets.items() if any(abs(tx) > _ALIGNED_TOLERANCE or abs(ty) > _ALIGNED_TOLERANCE for _, tx, ty in shifts)}
+
+
+def _ground_truth_parents(out_dir: pathlib.Path, base_frames: frozenset[str]) -> dict[str, set[str]]:
+    """The frame kinds (map, world, odom) each robot's recorded ground-truth transforms hang from."""
+    frames = [frame.select("parent_frame", "child_frame").unique() for name in ("tf_static", "tf") if (frame := _lazy_table(out_dir, name)) is not None]
+    parents: defaultdict[str, set[str]] = defaultdict(set)
+    if not frames:
+        return dict(parents)
+    for parent, child in pl.concat(frames).unique().collect().iter_rows():
+        env_id = env_id_in(child)
+        if env_id is None or not is_ground_truth(parent, child, base_frames):
+            continue
+        parents[robot_id_of(topic_parts(child), env_id)].add(parent.strip("/").lower().rpartition("/")[2])
+    return dict(parents)
+
+
+def _shift_robot_columns(path: pathlib.Path, columns: tuple[str, str], offsets: Mapping[str, list[Anchor]]) -> None:
+    """Add each robot's offset in effect at each row to the x and y columns of a stored robot table."""
+    if not offsets or not path.exists():
+        return
+    x_column, y_column = columns
+    _rewrite_columns(
+        path,
+        [x_column, y_column],
+        lambda frame: frame.with_columns(
+            _in_environment(offsets, x_column, lambda value, ox, _oy: value + ox, env=pl.col("robot_id")),
+            _in_environment(offsets, y_column, lambda value, _ox, oy: value + oy, env=pl.col("robot_id")),
+        ),
+        keys=("env_id", "robot_id", "t_ns"),
+    )
 
 
 def _lazy_table(out_dir: pathlib.Path, name: str) -> pl.LazyFrame | None:

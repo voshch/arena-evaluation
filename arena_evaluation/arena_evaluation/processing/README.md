@@ -68,7 +68,7 @@ The native tables are declared once in `storage/registry/telemetry.py`; this fol
 
 `robot_tracks` comes from the map, world or odom to base-frame transforms. A base frame under a recorded pedestrian's name (`<ped_name>/base_link`, which the human simulator broadcasts) belongs to that pedestrian and gets no track. A base frame that names no environment is skipped with one warning per frame and episode.
 
-Positions in the shared `map` frame are moved into the environment's frame by the `map -> env_<n>/map` transform in effect at each row's time. A row before the first transform uses the first one, so a world swap during a recording is handled row by row. A recorded message whose bytes are corrupt, or whose schema cannot be decoded, is skipped; an undecodable schema logs one warning per topic.
+Positions in the shared `map` frame are moved into the environment's frame by the `map -> env_<n>/map` transform in effect at each row's time. A row before the first transform uses the first one, so a world swap during a recording is handled row by row. Before that, a robot's odometry, and its ground truth when it hangs from the robot's odom frame, move into the `map` frame by the `map -> <robot>/odom` translation in effect at each row's time, which a stacked world shifts by the level the robot stands on. A rotated odom or environment frame is refused, as is a robot whose ground truth hangs from both its odom frame and the map frame while its `map -> odom` is not the identity. A recorded message whose bytes are corrupt, or whose schema cannot be decoded, is skipped; an undecodable schema logs one warning per topic.
 
 ## Pose stream
 

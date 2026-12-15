@@ -49,7 +49,9 @@ An episode opens on the first `RUNNING` `EpisodeRecord` of an episode id or on a
 `QUEUED` records, which the task generator publishes during the reset, open nothing. The recorder
 subscribes to `state/episode` volatile, so the records the task generator keeps for late joiners,
 episodes that are already over, never reach it. A STOP call
-closes the episode and moves its MCAP to `episode_XXX/episode_XXX.mcap`.
+closes the episode and moves its MCAP to `episode_XXX/episode_XXX.mcap`. A recorder that no runner has
+called START on, the env launch's own, closes the episode at its terminal record instead, so nothing of
+the next reset lands in it.
 The recorder offers `start_episode` only once the env's `state/robots` fleet has reached it, and the
 benchmark runner waits for that service before it runs an episode, so every episode it records starts
 with the fleet and the robot topics subscribed.

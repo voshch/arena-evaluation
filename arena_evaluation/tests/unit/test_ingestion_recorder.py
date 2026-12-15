@@ -652,6 +652,30 @@ def test_episode_record_callback_begins_new_episode(env_node):
     assert [(topic, ts) for topic, _, ts in rows] == [("env_0/state/episode", 5000)]
 
 
+def test_terminal_record_closes_the_episode_before_the_next_reset(env_node):
+    env_node.current_time = 5000
+    env_node.episode_record_callback(_episode_message(outcome=EpisodeRecord.RUNNING))
+    env_node.current_time = 6000
+    env_node.episode_record_callback(_episode_message(outcome=EpisodeRecord.SUCCESS))
+    env_node.current_time = 6080
+    env_node.semantic_snapshot_callback(b"reset of the next episode")
+    rows = _mcap_rows(env_node.episodes_root / "episode_000" / "episode_000.mcap")
+    assert [(topic, ts) for topic, _, ts in rows] == [("env_0/state/episode", 5000), ("env_0/state/episode", 6000)]
+
+
+def test_runner_driven_episode_stays_open_until_its_stop_call(env_node):
+    env_node.current_time = 5000
+    env_node._start_episode_service_callback(_service_request(episode_id=3), RecordEpisode.Response())
+    env_node.episode_record_callback(_episode_message(outcome=EpisodeRecord.RUNNING))
+    env_node.episode_record_callback(_episode_message(outcome=EpisodeRecord.SUCCESS))
+    env_node.current_time = 6080
+    env_node.semantic_snapshot_callback(b"before stop")
+    stop = _service_request(episode_id=3, command=RecordEpisode.Request.COMMAND_STOP, outcome_state=EpisodeRecord.SUCCESS)
+    env_node._start_episode_service_callback(stop, RecordEpisode.Response())
+    rows = _mcap_rows(env_node.episodes_root / "episode_000" / "episode_000.mcap")
+    assert ("env_0/state/semantics", b"before stop", 6080) in rows
+
+
 def test_semantic_snapshot_callback_writes_state_semantics(env_node):
     env_node.current_time = 777
     env_node.semantic_snapshot_callback(b"snap")
