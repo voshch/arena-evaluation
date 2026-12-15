@@ -8,8 +8,10 @@ import numpy as np
 import polars as pl
 from arena_simulation_setup.shared.conditions import EpisodeCondition, Node
 from arena_simulation_setup.shared.judge import (
+    FALL_DEPTH_M,
     NodeMonitor,
     WallGrid,
+    floor_clearance,
     operator_verdict,
     zone_polygons,
 )
@@ -134,6 +136,18 @@ def load_wall_grid(world_name: str, occluder_height: float | None = None) -> Wal
     walls = None if flattened is None else WallGrid.of_level(flattened, occluder_height=occluder_height)
     _wall_cache[key] = walls
     return walls
+
+
+def floor_clearance_series(world_name: str, poses: pl.DataFrame) -> np.ndarray | None:
+    """Height of the robot's base above its floor at each judged pose, None when no pose lies deep enough to be a fall."""
+    if "pos_z" not in poses.columns:
+        return None
+    height = poses["pos_z"].fill_null(0.0).to_numpy()
+    if not np.any(height < -FALL_DEPTH_M):
+        return None
+    flattened = _flattened_level(world_name)
+    stairs = [] if flattened is None else flattened.stairs
+    return np.array([floor_clearance(stairs, x, y, z) for x, y, z in zip(poses["pos_x"].to_list(), poses["pos_y"].to_list(), height.tolist(), strict=True)])
 
 
 def robot_holding_series(events: pl.DataFrame, robot: str) -> tuple[np.ndarray, list[str]] | None:

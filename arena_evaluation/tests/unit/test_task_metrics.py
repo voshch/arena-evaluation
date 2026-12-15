@@ -7,7 +7,7 @@ pytest.importorskip("arena_simulation_setup.shared.judge")
 
 import shapely
 
-from arena_evaluation.processing.metrics.common.caching import world_cache
+from arena_evaluation.processing.metrics.common.caching import LoadedWorld, loaded_worlds, world_cache
 from arena_evaluation.processing.metrics.common.events import reconstruct_events
 from arena_evaluation.processing.metrics.common.zones import ZoneGeometry
 from arena_evaluation.processing.metrics.ecological.condition_metrics import _wall_cache
@@ -449,3 +449,40 @@ def test_replay_accepts_a_close_on_an_object_when_the_record_never_measured_hold
     snapshot = _snapshot(_robot_rows(0, "0") + _robot_rows(2 * S, "", met="0"))
     results = _calc().calculate(_episode(_CLOSE_ON_CUP, poses, snapshot), {})
     assert results["judge_agrees"] is True
+
+
+def _height_episode(heights, met, failed):
+    """A robot standing on its goal at one base height per half second."""
+    phases = {"phases": [{"goto": [1.0, 1.0, 0.0], "tolerance_radius": 0.5, "tolerance_angle": 0.0, "hold_time": 0.0}], "conditions": []}
+    poses = _poses([(i / 2, 1.0, 1.0) for i in range(len(heights))]).with_columns(stamp_ns=pl.col("t_ns"), pos_z=pl.Series(heights, dtype=pl.Float64))
+    return _episode(phases, poses, _snapshot(_robot_rows(0, "0") + _robot_rows(len(heights) * S // 2, "", met=met, failed=failed)))
+
+
+def test_replay_fails_a_robot_under_its_floor_at_the_goal():
+    from arena_simulation_setup.tree.World import Level, World
+
+    calc = _calc()
+    loaded_worlds["synthetic_task"] = LoadedWorld(world=World.from_levels(Level()), origins={"0": (0.0, 0.0)}, flattened=Level())
+    fallen = [-2.94] * 4
+    assert calc.calculate(_height_episode(fallen, met="", failed="0"), {})["judge_agrees"] is True
+    results = calc.calculate(_height_episode(fallen, met="0", failed=""), {})
+    assert results["judge_agrees"] is False
+    assert results["judge_disagreements"] == ["phase 0 recorded as met but robot fell through the floor, 2.94 m below it in replay"]
+
+
+def test_replay_meets_a_goal_on_the_floor_with_and_without_recorded_heights():
+    for heights in ([0.06] * 4, [0.0] * 4, [None] * 4):
+        assert _calc().calculate(_height_episode(heights, met="0", failed=""), {})["judge_agrees"] is True
+    episode = _height_episode([0.0] * 4, met="0", failed="")
+    episode.topics["robot_task_pose"] = episode.topics["robot_task_pose"].drop("pos_z")
+    assert _calc().calculate(episode, {})["judge_agrees"] is True
+
+
+def test_replay_times_a_fall_by_the_stamp_the_judge_used():
+    from arena_simulation_setup.tree.World import Level, World
+
+    calc = _calc()
+    loaded_worlds["synthetic_task"] = LoadedWorld(world=World.from_levels(Level()), origins={"0": (0.0, 0.0)}, flattened=Level())
+    episode = _height_episode([-2.94] * 4, met="", failed="")
+    episode.topics["robot_task_pose"] = episode.topics["robot_task_pose"].with_columns(t_ns=pl.col("t_ns") // 10)
+    assert calc.calculate(episode, {})["judge_disagreements"] == ["phase 0 still pending in the record but robot fell through the floor, 2.94 m below it in replay"]

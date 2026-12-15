@@ -628,7 +628,7 @@ def _every_topic_bag(path: pathlib.Path) -> pathlib.Path:
             POSE_STAMPED_MSG,
             {
                 "header": _header(2, 0),
-                "pose": {"position": {"x": 1.5, "y": 2.5}, "orientation": YAW_HALF_PI},
+                "pose": {"position": {"x": 1.5, "y": 2.5, "z": -2.94}, "orientation": YAW_HALF_PI},
             },
             3 * SEC,
         ),
@@ -892,10 +892,11 @@ def test_task_pose_and_initialpose_topics(every_topic: tuple[pathlib.Path, dict]
     jackal = bundles["env_0_jackal"]
 
     task_pose = jackal.robot_task_pose.collect().row(0, named=True)
-    assert (task_pose["stamp_ns"], task_pose["pos_x"], task_pose["pos_y"]) == (
+    assert (task_pose["stamp_ns"], task_pose["pos_x"], task_pose["pos_y"], task_pose["pos_z"]) == (
         2 * SEC,
         1.5,
         2.5,
+        -2.94,
     )
     assert task_pose["yaw"] == pytest.approx(math.pi / 2)
     assert jackal.robot_initialpose.collect().select("pos_x", "pos_y", "yaw").row(0) == (0.5, 0.25, 0.0)
