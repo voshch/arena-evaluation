@@ -64,6 +64,7 @@ TOOL_CLASSES: dict[str, str] = {
     "evaluation_ps": "read",
     "evaluation_queries": "read",
     "evaluation_query": "write",
+    "evaluation_query_export": "overwrite",
     "evaluation_query_save": "overwrite",
     "evaluation_read_episode": "read",
     "evaluation_read_notes": "read",

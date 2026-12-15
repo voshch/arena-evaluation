@@ -161,6 +161,17 @@ _EXPECTED: dict[str, tuple[tuple[str, pa.DataType, bool], ...]] = {
         ("y", pa.float64(), True),
         ("yaw", pa.float64(), True),
     ),
+    "robot_plan_summary": (
+        ("t_ns", pa.int64(), False),
+        ("env_id", pa.string(), True),
+        ("robot_id", pa.string(), True),
+        ("plan_id", pa.int64(), True),
+        ("plan_n_pts", pa.int64(), True),
+        ("plan_len_m", pa.float64(), True),
+        ("plan_straight_m", pa.float64(), True),
+        ("plan_tortuosity", pa.float64(), True),
+        ("plan_len_delta_m", pa.float64(), True),
+    ),
     "robot_characterization_phase": (
         ("t_ns", pa.int64(), False),
         ("env_id", pa.string(), True),
@@ -225,6 +236,7 @@ _EXPECTED: dict[str, tuple[tuple[str, pa.DataType, bool], ...]] = {
         ("stamp_ns", pa.int64(), True),
         ("pos_x", pa.float64(), True),
         ("pos_y", pa.float64(), True),
+        ("pos_z", pa.float64(), True),
         ("yaw", pa.float64(), True),
     ),
     "pedestrian_arena_peds": (

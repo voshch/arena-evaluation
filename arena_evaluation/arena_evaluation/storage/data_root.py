@@ -7,7 +7,6 @@ import pathlib
 from collections.abc import Callable, Mapping
 
 import yaml
-from ament_index_python.packages import get_package_share_directory
 
 _log = logging.getLogger(__name__)
 
@@ -17,10 +16,16 @@ _DATA_DIR_VARIABLE = "ARENA_DATA_DIR"
 _PACKAGE_NAME = "arena_evaluation"
 
 
+def _default_share_directory(package_name: str) -> str:
+    from ament_index_python.packages import get_package_share_directory
+
+    return get_package_share_directory(package_name)
+
+
 def benchmarks_root(
     *,
     environ: Mapping[str, str] = os.environ,
-    share_directory: Callable[[str], str] = get_package_share_directory,
+    share_directory: Callable[[str], str] = _default_share_directory,
 ) -> pathlib.Path:
     """``$ARENA_DATA_DIR/benchmarks``, or the package data folder when the variable is unset or empty."""
     data_dir = environ.get(_DATA_DIR_VARIABLE)
@@ -54,7 +59,7 @@ def latest_benchmark(
     root: pathlib.Path | None = None,
     *,
     environ: Mapping[str, str] = os.environ,
-    share_directory: Callable[[str], str] = get_package_share_directory,
+    share_directory: Callable[[str], str] = _default_share_directory,
 ) -> pathlib.Path | None:
     """The run folder with the newest manifest ``created_at``, addressed by its folder name."""
     resolved_root = root or benchmarks_root(environ=environ, share_directory=share_directory)

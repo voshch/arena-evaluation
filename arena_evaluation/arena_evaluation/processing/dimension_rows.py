@@ -76,7 +76,7 @@ def episode_dimensions(
             continue
         environments.add(env_id)
         entities.append(_entity_frame(run_id, episode_id, env_id, bundle))
-        pedestrians.append(_pedestrian_rows(run_id, episode_id, env_id, bundle))
+        pedestrians.append(_pedestrian_rows(run_id, episode_id, env_id, bundle, human_robots_visible=metadata.human_robots_visible))
     frames = {
         "dim_episodes": pl.DataFrame(episodes),
         "dim_robots": pl.concat(robots) if robots else pl.DataFrame(),
@@ -121,6 +121,7 @@ def _episode_row(
         "inter_planner": metadata.inter_planner or None,
         "local_planner": metadata.local_planner or None,
         "is_reference": metadata.is_reference,
+        "human_robots_visible": metadata.human_robots_visible,
         "reference_type": metadata.reference_type,
         "outcome_state": metadata.outcome_state,
         "outcome_info": metadata.outcome_info or None,
@@ -205,19 +206,29 @@ def _entity_frame(run_id: str, episode_id: int, env_id: str, bundle: TopicBundle
     )
 
 
-def _pedestrian_rows(run_id: str, episode_id: int, env_id: str, bundle: TopicBundle) -> pl.DataFrame:
+def _pedestrian_rows(
+    run_id: str,
+    episode_id: int,
+    env_id: str,
+    bundle: TopicBundle,
+    *,
+    human_robots_visible: bool | None = None,
+) -> pl.DataFrame:
     agent_states = _first_frame(bundle, bundle.pedestrian_agent_states)
     frame = agent_states if agent_states is not None else _first_frame(bundle, bundle.pedestrian_arena_peds)
     if frame is None:
         return pl.DataFrame()
     fields = _PEDESTRIAN_FIELDS if agent_states is not None else _PEDESTRIAN_CORE_FIELDS
     first_values = [pl.col(source).drop_nulls().first().alias(dimension) for dimension, source in fields.items()]
-    return _stamped(
+    out = _stamped(
         frame.sort("t_ns").group_by("ped_id", maintain_order=True).agg(first_values),
         run_id,
         episode_id,
         env_id,
     )
+    if human_robots_visible is False:
+        return out.with_columns(pl.lit(True).alias("robot_blind"))
+    return out
 
 
 def _stamped(frame: pl.DataFrame, run_id: str, episode_id: int, env_id: str) -> pl.DataFrame:

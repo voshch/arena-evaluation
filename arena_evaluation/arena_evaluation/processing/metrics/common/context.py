@@ -66,6 +66,7 @@ class EvalContext:
     walls: WallGrid | None = None
     clips: list[dict[str, frozenset[str]]] | None = None
     holding: tuple[np.ndarray, list[str]] | None = None
+    clearance: np.ndarray | None = None
     _fields: dict[tuple[str, str], tuple[np.ndarray, np.ndarray] | None] = dataclasses.field(default_factory=dict, init=False, repr=False)
     _families: dict[tuple[str, str], dict[str, tuple[np.ndarray, np.ndarray]] | None] = dataclasses.field(default_factory=dict, init=False, repr=False)
     peds_frames: list[pl.DataFrame] = dataclasses.field(default_factory=list)

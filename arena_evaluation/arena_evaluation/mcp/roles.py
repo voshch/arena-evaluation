@@ -49,6 +49,7 @@ ROLES: Final[dict[str, dict[str, Any]]] = {
         "tools": [
             "evaluation_schema",
             *_QUERY_PAIR,
+            "evaluation_query_export",
             "evaluation_analysis",
             "evaluation_sensitivity",
             "evaluation_tables",
@@ -107,6 +108,7 @@ ROLES: Final[dict[str, dict[str, Any]]] = {
             "evaluation_evidence",
             "evaluation_save_plot_declaration",
             *_QUERY_PAIR,
+            "evaluation_query_export",
             "evaluation_query_save",
             "evaluation_validate_manifest",
             *_MANIFEST_MIGRATION,
@@ -163,6 +165,7 @@ ROLES: Final[dict[str, dict[str, Any]]] = {
 AGENT_AREA_TOOLS: Final[dict[str, str]] = {
     "evaluation_finding_status": "analysis",
     "evaluation_finding_attach": "analysis",
+    "evaluation_query_export": "analysis",
     "evaluation_query_save": "analysis",
     "evaluation_refresh_table": "analysis",
     "evaluation_render_plot": "analysis",

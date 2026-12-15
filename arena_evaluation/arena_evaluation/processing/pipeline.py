@@ -432,6 +432,8 @@ def _calculator_topic_names(bundle: TopicBundle) -> set[str]:
     return set(bundle.available())
 
 
+_ROBOTS_VISIBLE_ARG: typing.Final[str] = "human.robots.visible"
+
 # Per-pedestrian constants only the engine table records; joined onto the arena rows by ped_id.
 _PEDESTRIAN_CONSTANT_COLUMNS: typing.Final[tuple[str, ...]] = (
     "radius_m",
@@ -655,6 +657,30 @@ def _manifest_path(episode_dir: pathlib.Path, data_root: pathlib.Path) -> pathli
         if parent == data_root:
             break
     return None
+
+
+def _recorded_robots_visible(manifest_path: pathlib.Path | None) -> dict[str | None, bool]:
+    """human.robots.visible as manifest.yaml launched it, per contestant and under None for the whole run."""
+    import yaml
+
+    if manifest_path is None:
+        return {}
+    try:
+        manifest = yaml.safe_load(manifest_path.read_text()) or {}
+        launched = {step["contestant"]["name"]: step["contestant"]["args"] for step in manifest.get("steps") or []}
+        launched[None] = manifest.get("launch_args") or {}
+        texts = {name: str(args.get(_ROBOTS_VISIBLE_ARG)).strip().lower() for name, args in launched.items()}
+    except Exception as e:
+        _log.warning(f"{manifest_path}: unreadable launch arguments, ignoring {_ROBOTS_VISIBLE_ARG}: {e!r}")
+        return {}
+    return {name: text == "true" for name, text in texts.items() if text in ("true", "false")}
+
+
+def _with_robots_visible(metadata: RunMetadata, recorded: dict[str | None, bool]) -> RunMetadata:
+    """The metadata with human_robots_visible from the manifest when the episode did not record it."""
+    if metadata.human_robots_visible is not None:
+        return metadata
+    return metadata.model_copy(update={"human_robots_visible": recorded.get(None, recorded.get(metadata.planner))})
 
 
 def _suite_metrics(episode_dir: pathlib.Path, data_root: pathlib.Path) -> dict[str, typing.Any]:
@@ -1184,6 +1210,9 @@ class ProcessingPipeline:
 
     def _write_benchmark_dimensions(self, benchmark_id: str, episodes: list[EpisodeDescriptor]) -> None:
         """Stack the dimension rows of every extracted episode, add the metric dictionary and the geometry of every named world, and write each dimension once at the benchmark root."""
+        benchmark_dir = self.folder_manager.benchmark_dir(benchmark_id)
+        manifest_path = benchmark_dir / "manifest.yaml"
+        robots_visible = _recorded_robots_visible(manifest_path if manifest_path.exists() else None)
         contributions = []
         for ep in episodes:
             episode_dir = pathlib.Path(ep.episode_dir)
@@ -1191,7 +1220,7 @@ class ProcessingPipeline:
             if not topics.is_dir():
                 _log.warning(f"episode_{ep.episode_id:03d}: no extracted topics, so its dimension rows are missing")
                 continue
-            metadata = MetadataWriter.read(episode_dir / f"{episode_dir.name}.yaml")
+            metadata = _with_robots_visible(MetadataWriter.read(episode_dir / f"{episode_dir.name}.yaml"), robots_visible)
             bundles = load_bundles(topics)
             contributions.append(
                 episode_dimensions(
@@ -1201,7 +1230,6 @@ class ProcessingPipeline:
                     bundles=bundles,
                 )
             )
-        benchmark_dir = self.folder_manager.benchmark_dir(benchmark_id)
         dimensions = stack(contributions)
         dimensions[DimMetrics.table_name] = metric_dictionary()
         dimensions[DimWorldGeometry.table_name] = benchmark_world_geometry(

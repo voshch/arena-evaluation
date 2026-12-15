@@ -30,7 +30,7 @@ from arena_runtime_msgs.msg import (
     LockstepStatus,
     SimState,
 )
-from arena_runtime_msgs.srv import DespawnEnv, SpawnEnv
+from arena_runtime_msgs.srv import DespawnEnv, LifecycleHold, SpawnEnv
 
 from . import dashboard, runner_cli, runner_impl, runner_plan
 from .config import Contest, Suite
@@ -238,6 +238,8 @@ class BenchmarkRunner(runner_impl._RunnerEnvMixin, runner_impl._RunnerExecMixin,
         self._sim_used = False
         self._spawn = self.create_client_wrapper(SpawnEnv, "/arena/spawn_env")
         self._despawn = self.create_client_wrapper(DespawnEnv, "/arena/despawn_env")
+        self._hold_client = self.create_client_wrapper(LifecycleHold, "/arena/sim_lifecycle/hold")
+        self._recorder_held: set[int] = set()
         self._env_records: dict[int, EnvRecord] = {}
         self._env_visible_events: dict[int, asyncio.Event] = {}
         self._env_gone_events: dict[int, asyncio.Event] = {}

@@ -52,6 +52,7 @@ class RunMetadata(BaseModel):
     recording_ended_at: str | None = None
     episodes_recorded: int | None = None
     pedsim_available: bool | None = None
+    human_robots_visible: bool | None = None
     recorded_topics: list[str] | None = None
 
     processing_completed_at: str | None = None
@@ -218,6 +219,7 @@ class TopicBundle:
     robot_collision_contacts: pl.DataFrame | pl.LazyFrame | None = None
     robot_collision_monitor: pl.DataFrame | pl.LazyFrame | None = None
     robot_plans: pl.DataFrame | pl.LazyFrame | None = None
+    robot_plan_summary: pl.DataFrame | pl.LazyFrame | None = None
     robot_characterization_phase: pl.DataFrame | pl.LazyFrame | None = None
     robot_characterization_schedule: pl.DataFrame | pl.LazyFrame | None = None
     robot_hearing_search_state: pl.DataFrame | pl.LazyFrame | None = None

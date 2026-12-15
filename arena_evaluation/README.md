@@ -185,11 +185,25 @@ arena evaluation report --benchmark-dir A B --output-dir ./merged_report
 ```
 
 Writes `reports/report.html` and `reports/plots/*.png`, plus GIF side artefacts with
-`--generate-gifs`; `--export svg|pdf|latex` also exports the approved plots and tables. There is no
+`--generate-gifs`. `--export svg|pdf|latex|csv|parquet` also exports the approved plots and tables, one
+file per table under `reports/<name>/exports/tables/`, and `--tables-only` exports only the tables, without the HTML or
+the figures, and exits 1 when one of them failed. There is no
 `metrics.parquet`/`combined_metrics.parquet` any more: reports read the Star Schema through
 `BenchmarkCatalog`.
 
-### 5. Migrate a run recorded before the native layout
+### 5. Export a query
+
+```bash
+arena evaluation query --benchmark-dir <run_id> --stored-query telemetry_slice --param episode_id=3 --export csv
+arena evaluation query --benchmark-dir A B --sql scorecard.sql --export parquet --export latex
+```
+
+Writes the full result to `<run>/analysis/exports/<name>.<ext>` (`--output-dir`, `--name`), parquet by
+default. With several runs a `run` column names the source. A run that is only extracted serves its `dim_*`
+and telemetry tables with a warning that it has no metrics yet, a query on a `fact_*` table or a view needs
+`process` first. `evaluation_query` and `evaluation_query_export` add the same warning under `warnings`.
+
+### 6. Migrate a run recorded before the native layout
 
 ```bash
 arena evaluation migrate <run dir> --dry-run
@@ -222,6 +236,7 @@ Commands:
   run       Full pipeline: extract -> process -> report + plots
   report    Generate report.html from the existing Star Schema tables
   plot      Generate static PNG plots only
+  query     Run a stored query or read-only SQL and export the result
   migrate   Convert a run recorded before the native layout, in place
   validate  Check a suite or contest definition without running it
   acoustic  Acoustic analysis subcommands (list, animate, snapshot)
@@ -238,7 +253,9 @@ Commands:
 | `--force-process` | Recompute a run whose Star Schema tables already carry the current layout stamp (`process`) |
 | `--report-manifest NAME\|PATH\|{...}` | Report layout: named manifest, YAML path, or inline YAML (`run`, `report`, `plot`) |
 | `--list-manifests` | List available named report manifests |
-| `--export {svg,pdf,latex}` | Also export approved plots as SVG/PDF and/or the approved tables and figures as LaTeX (repeatable) |
+| `--export {svg,pdf,latex,csv,parquet}` | Also export approved plots as SVG/PDF, approved tables as CSV/Parquet, and/or the approved tables and figures as LaTeX (repeatable) |
+| `--tables-only` | `report` only: export the tables without the HTML and the figures |
+| `--stored-query NAME` \| `--sql SQL\|FILE.sql`, `--param KEY=VALUE`, `--name`, `--caption` | `query` only: what to run and how to name the export |
 | `--generate-gifs` | Render each trajectory or animation plot's GIF side artefact |
 | `--dry-run`, `--force`, `--report PATH` | `migrate` only: detect without writing, re-extract anyway, write the report elsewhere |
 | `--suite FILE` \| `--contest FILE` | `validate` only: check one suite or contest bundle without running it |

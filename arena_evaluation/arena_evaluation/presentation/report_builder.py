@@ -46,7 +46,12 @@ from arena_evaluation.presentation.static_renderer import StaticRenderer
 from arena_evaluation.presentation.viz_manifest import PlotSpec, VizManifest
 from arena_evaluation.storage.config_layout import run_report_output_dir
 
-from .exports import LatexExport, export_report_latex
+from .exports import (
+    LatexExport,
+    ReportTableExports,
+    export_report_latex,
+    export_report_tables,
+)
 
 __all__ = ["BuildResult", "PlotBuildRecord", "ReportBuilder"]
 
@@ -376,6 +381,80 @@ class ReportBuilder:
     def export_latex(self, output_path: pathlib.Path) -> LatexExport:
         """Export the approved tables and rendered figures of the last build as LaTeX."""
         return export_report_latex(self, output_path)
+
+    def export_tables(
+        self,
+        output_dir: pathlib.Path | None = None,
+        formats: Sequence[str] = ("parquet",),
+    ) -> ReportTableExports:
+        """Export every approved ``type: table`` block of the last build into individual files per format."""
+        target_dir = pathlib.Path(output_dir) if output_dir is not None else self.output_dir / "exports" / "tables"
+        return export_report_tables(self, target_dir, formats=formats)
+
+    def build_tables(self) -> BuildResult:
+        """Resolve and validate only ``type: table`` specs without rendering HTML or figure images."""
+        from .plot_types.table import TableRenderer
+
+        manifest = self._manifest_obj
+        failures: list[PlotCheck] = []
+        records: list[PlotBuildRecord] = []
+
+        def record_failure(spec: PlotSpec, stage: CheckStage, detail: str) -> None:
+            failures.append(
+                PlotCheck(
+                    plot_id=spec.id,
+                    title=spec.title or spec.id,
+                    stage=stage,
+                    detail=detail,
+                )
+            )
+
+        spec_resolver = DataResolver(benchmark_dir=self.benchmark_dir)
+        table_specs_total = 0
+        for raw_spec in manifest.plots:
+            spec = raw_spec
+            diag = PlotDiagnostics()
+            try:
+                if raw_spec.uses:
+                    spec = spec_resolver.resolve_spec(raw_spec)
+            except (ValueError, KeyError, LookupError, OSError, RuntimeError, TypeError, pl.exceptions.PolarsError) as exc:
+                record_failure(spec, CheckStage.LOAD, str(exc))
+                records.append(_build_record(diag, plot_id=spec.id, passed=False))
+                continue
+
+            if spec.type != "table":
+                continue
+
+            table_specs_total += 1
+            try:
+                plot_df, diag = self._resolve_for_spec(spec, default_source=manifest.data_source)
+            except (ValueError, KeyError, LookupError, OSError, RuntimeError, TypeError, pl.exceptions.PolarsError) as exc:
+                record_failure(spec, CheckStage.LOAD, str(exc))
+                records.append(_build_record(diag, plot_id=spec.id, passed=False))
+                continue
+
+            if diag.status == "FAILED":
+                detail = "; ".join(diag.issues) if diag.issues else "Quality gate rejected"
+                record_failure(spec, CheckStage.QUALITY, detail)
+                records.append(_build_record(diag, plot_id=spec.id, passed=False))
+                continue
+
+            try:
+                TableRenderer(spec).tableau(plot_df)
+            except (ValueError, KeyError, LookupError, OSError, RuntimeError, TypeError, pl.exceptions.PolarsError) as exc:
+                record_failure(spec, CheckStage.STATIC, str(exc))
+                records.append(_build_record(diag, plot_id=spec.id, passed=False))
+                continue
+
+            records.append(_build_record(diag, plot_id=spec.id, passed=True))
+
+        self._build_checks = BuildChecks(plots_total=table_specs_total, failures=tuple(failures))
+        self._build_result = BuildResult(
+            report_path=self.output_dir,
+            checks=self._build_checks,
+            plots=tuple(records),
+        )
+        return self._build_result
 
     def _resolve_for_spec(self, spec: PlotSpec, *, default_source: str = EPISODE_SUMMARY_VIEW) -> tuple[pl.DataFrame, PlotDiagnostics]:
         """Resolve one plot across all source catalogs, retaining per-run provenance."""

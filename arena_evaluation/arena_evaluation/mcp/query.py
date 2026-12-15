@@ -3,25 +3,28 @@
 from __future__ import annotations
 
 import difflib
+import pathlib
 import re
-from typing import Annotated, Any, Final
+from typing import Annotated, Any, Final, Literal
 
 import polars as pl
 import polars.exceptions
 import pydantic
+import yaml
 
 from arena_evaluation.analytics.catalog import BenchmarkCatalog
 from arena_evaluation.analytics.evidence import EvidenceStore
 from arena_evaluation.analytics.queries import QueryCatalog, QueryDeclaration
 from arena_evaluation.analytics.sql_engine import PolarsSQLEngine, validate_readonly_sql
 from arena_evaluation.storage.config_layout import run_analysis_root
-from arena_evaluation.storage.star_schema import has_star_schema
+from arena_evaluation.storage.star_schema import has_fact_tables, has_star_schema
 from arena_mcp.core import ToolError
 
 from .base import (
     OptionalRunId,
     RunId,
     append_audit_event,
+    assert_safe_analysis_write,
     component,
     domain,
     run_path,
@@ -31,6 +34,7 @@ __all__ = [
     "evaluation_evidence",
     "evaluation_queries",
     "evaluation_query",
+    "evaluation_query_export",
     "evaluation_query_save",
 ]
 
@@ -69,6 +73,13 @@ def _column_candidates(catalog: BenchmarkCatalog, message: str, sql: str) -> lis
     if source is not None and source.group(1) in catalog.table_names():
         return catalog.get_table(source.group(1)).collect_schema().names()
     return sorted({name for table in catalog.table_names() for name in catalog.get_table(table).collect_schema().names()})
+
+
+def _fact_warnings(benchmark_path: pathlib.Path) -> list[str]:
+    """The warning that a run has no metric values yet, empty once it has fact_* tables."""
+    if has_fact_tables(benchmark_path):
+        return []
+    return [f"run {benchmark_path.name!r} has no fact_* tables, so only its dimension and telemetry tables hold data. evaluation_process adds the metrics."]
 
 
 def _query_error(exc: Exception, catalog: BenchmarkCatalog, sql: str) -> ToolError:
@@ -268,6 +279,7 @@ def evaluation_query(
         "artifact_path": str(rec.artifact_path) if rec is not None and rec.artifact_path is not None else None,
         "data": preview.to_dicts(),
         **({"derived_table": derived_info["table_name"]} if derived_info else {}),
+        **({"warnings": warnings} if (warnings := _fact_warnings(benchmark_path)) else {}),
     }
 
 
@@ -389,4 +401,170 @@ def evaluation_evidence(
         "snapshot_id": BenchmarkCatalog.open(benchmark_path).snapshot_id,
         "total_records": index_df.height,
         "records": index_df.to_dicts(),
+    }
+
+
+@domain.tool(read_only=False, destructive=True, idempotent=True)
+def evaluation_query_export(
+    run_id: OptionalRunId = None,
+    query: Annotated[str | None, pydantic.Field(description="Ad-hoc read-only SQL query to export")] = None,
+    *,
+    stored_query: Annotated[
+        str | None,
+        pydantic.Field(description="Name of stored query declaration to export"),
+    ] = None,
+    params: Annotated[
+        dict[str, Any] | None,
+        pydantic.Field(description="Parameters for stored query or SQL placeholders"),
+    ] = None,
+    name: Annotated[
+        str | None,
+        pydantic.Field(description="Output filename stem under analysis/exports/ (defaults to stored_query name or 'query')"),
+    ] = None,
+    formats: Annotated[
+        list[Literal["csv", "parquet", "latex"]] | None,
+        pydantic.Field(description="Export formats to write (defaults to ['parquet'])"),
+    ] = None,
+    caption: Annotated[
+        str | None,
+        pydantic.Field(description="Optional caption for standalone booktabs LaTeX export"),
+    ] = None,
+) -> dict[str, Any]:
+    """Execute a stored or ad-hoc read-only SQL query and export the full result to Parquet (default), CSV, and/or standalone LaTeX under analysis/exports/."""
+    from arena_evaluation.presentation.exports import TABLE_EXPORT_FORMATS, export_frame
+
+    if query is None and stored_query is None:
+        raise ToolError(
+            "Must provide either 'query' or 'stored_query'",
+            hint="evaluation_queries lists stored queries",
+        )
+    if query is not None and stored_query is not None:
+        raise ToolError(
+            "Cannot provide both 'query' and 'stored_query'",
+            hint="pass exactly one of query or stored_query",
+        )
+
+    requested_formats = list(dict.fromkeys(formats or ["parquet"]))
+    unknown = set(requested_formats) - TABLE_EXPORT_FORMATS
+    if unknown:
+        raise ToolError(
+            f"Unsupported export format(s): {sorted(unknown)}",
+            hint=f"supported formats: {sorted(TABLE_EXPORT_FORMATS)}",
+        )
+
+    benchmark_path = run_path(run_id)
+    if not has_star_schema(benchmark_path):
+        raise ToolError(
+            f"run {benchmark_path.name!r} has no Star Schema tables",
+            hint="evaluation_process builds them",
+        )
+
+    catalog = BenchmarkCatalog.open(benchmark_path)
+    engine = PolarsSQLEngine(catalog)
+
+    if stored_query is not None:
+        try:
+            decl = QueryCatalog(run_dir=benchmark_path).get_query(stored_query)
+        except KeyError as exc:
+            raise ToolError(
+                f"Stored query {stored_query!r} not found",
+                hint="evaluation_queries lists available queries",
+            ) from exc
+        sql_to_run = _render(
+            decl,
+            params,
+            f"Invalid parameters for {stored_query!r}",
+            "evaluation_queries shows the declaration's parameters and defaults",
+        )
+        default_stem = decl.name
+        default_caption = decl.title or decl.name
+    else:
+        clean_query = query.strip() if query is not None else ""
+        if params:
+            decl = QueryDeclaration(name="ad_hoc", description="", sql=clean_query, parameters=params)
+            sql_to_run = _render(
+                decl,
+                params,
+                "Invalid query parameters",
+                "pass :placeholder names as params, or drop params for SQL without placeholders",
+            )
+        else:
+            try:
+                sql_to_run = validate_readonly_sql(clean_query)
+            except _QUERY_FAILURES as exc:
+                raise ToolError(
+                    f"Invalid SQL query: {exc}",
+                    hint="only one read-only SELECT or WITH ... SELECT statement is accepted",
+                ) from exc
+        default_stem = "query"
+        default_caption = name or "query"
+
+    if not has_fact_tables(benchmark_path) and engine.reads_fact_tables(sql_to_run):
+        raise ToolError(
+            f"run {benchmark_path.name!r} has no fact_* tables, which this query reads",
+            hint="evaluation_process builds them",
+        )
+
+    stem = component(name or default_stem, "name")
+    try:
+        frame = engine.query(sql_to_run)
+    except _QUERY_FAILURES as exc:
+        raise _query_error(exc, catalog, sql_to_run) from exc
+
+    exports_dir = run_analysis_root(benchmark_path) / "exports"
+    extensions = {"csv": ".csv", "parquet": ".parquet", "latex": ".tex"}
+    export_paths: dict[str, str] = {}
+    try:
+        for fmt in requested_formats:
+            target = assert_safe_analysis_write(benchmark_path, exports_dir / f"{stem}{extensions[fmt]}")
+            exported = export_frame(
+                frame,
+                target,
+                fmt,
+                caption=caption if caption is not None else default_caption,
+            )
+            export_paths[fmt] = str(exported.path)
+    except ValueError as exc:
+        raise ToolError(
+            str(exc),
+            hint="export to parquet or csv, or aggregate/filter the query before exporting to latex",
+        ) from exc
+
+    meta_path = assert_safe_analysis_write(benchmark_path, exports_dir / f"{stem}.meta.yaml")
+    meta_path.write_text(
+        yaml.safe_dump(
+            {
+                "name": stem,
+                "run_id": benchmark_path.name,
+                "snapshot_id": catalog.snapshot_id,
+                "stored_query": stored_query,
+                "row_count": frame.height,
+                "columns": list(frame.columns),
+                "export_paths": export_paths,
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+
+    append_audit_event(
+        benchmark_path,
+        role="analyst",
+        tool="evaluation_query_export",
+        args={
+            "stored_query": stored_query,
+            "name": stem,
+            "formats": requested_formats,
+        },
+        produced_ids=list(export_paths.values()),
+    )
+
+    return {
+        "run_id": benchmark_path.name,
+        "snapshot_id": catalog.snapshot_id,
+        "name": stem,
+        "row_count": frame.height,
+        "columns": list(frame.columns),
+        "export_paths": export_paths,
+        **({"warnings": warnings} if (warnings := _fact_warnings(benchmark_path)) else {}),
     }

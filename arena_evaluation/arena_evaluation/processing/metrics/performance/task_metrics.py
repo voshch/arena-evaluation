@@ -6,7 +6,7 @@ import attrs
 import numpy as np
 import polars as pl
 from arena_simulation_setup.shared.conditions import EpisodeCondition
-from arena_simulation_setup.shared.judge import ConditionMonitor, PhaseMonitor, Zones
+from arena_simulation_setup.shared.judge import ConditionMonitor, FallMonitor, PhaseMonitor, Zones
 from arena_simulation_setup.shared.task import FollowPhase, GoToPhase, TaskPhase
 from arena_simulation_setup.utils.geometry import Orientation, Pose, Position
 
@@ -20,6 +20,7 @@ from arena_evaluation.processing.metrics.common.zones import ZoneGeometry
 from arena_evaluation.processing.metrics.ecological.condition_metrics import (
     bare_robot_name,
     clips_on_axis,
+    floor_clearance_series,
     load_wall_grid,
     load_zone_geometry,
     occluder_height,
@@ -164,6 +165,7 @@ def replay_context(
         walls=load_wall_grid(calculator.world, occluder_height(episode)) if calculator.world else None,
         clips=clips_on_axis(peds_df, gestures, t_ns),
         holding=robot_holding_series(events, robot),
+        clearance=floor_clearance_series(calculator.world, poses) if calculator.world else None,
         peds_frames=peds_frames,
         peds_times=np.array([int(frame["t_ns"][0]) for frame in peds_frames], dtype=np.int64),
     )
@@ -251,6 +253,7 @@ def _replay_phase_step(
     ctx: EvalContext,
     polygons: Zones,
     scoped: list[tuple[dict, ConditionMonitor]],
+    fall: FallMonitor,
     met: set[int],
     failed: set[int],
     dropped: set[int],
@@ -260,6 +263,10 @@ def _replay_phase_step(
     monitor = PhaseMonitor(phase, "robot")
     replay_met = False
     for i in range(lo, hi):
+        if ctx.clearance is not None and fall.step(float(ctx.clearance[i]), ctx.data["stamp_ns"][i] / 1e9):
+            if fall.reason is not None:
+                break
+            continue
         sample = ctx.sample(i)
         if isinstance(phase, GoToPhase) and phase.hold and "robot" in sample.robots:
             x, y, yaw = sample.robots["robot"]
@@ -281,6 +288,8 @@ def _replay_phase_step(
             replay_violated.add(f"{index}:{j}")
 
     if index in met:
+        if fall.reason is not None:
+            return [f"phase {index} recorded as met but {fall.reason} in replay"]
         if monitor.misfire is not None:
             return [f"phase {index} recorded as met but {monitor.misfire} in replay"]
         if monitor.lost:
@@ -290,6 +299,8 @@ def _replay_phase_step(
         return []
     if index in failed:
         return [f"phase {index} recorded as failed but met in replay"] if replay_met else []
+    if index not in dropped and fall.reason is not None:
+        return [f"phase {index} still pending in the record but {fall.reason} in replay"]
     if index not in dropped and monitor.lost:
         return [f"phase {index} lost in replay but still pending in the record"]
     if index not in dropped and replay_met:
@@ -312,6 +323,7 @@ def _replay_phases(
     polygons = ctx.polygons
     disagreements: list[str] = []
     replay_violated: set[str] = set()
+    fall = FallMonitor()
     scoped = [
         (
             c,
@@ -337,6 +349,7 @@ def _replay_phases(
                 ctx,
                 polygons,
                 scoped,
+                fall,
                 met,
                 failed,
                 dropped,
