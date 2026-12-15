@@ -27,6 +27,8 @@ dynamic = ["description", "license", "maintainers", "scripts", "entry-points"]
 
 [project.optional-dependencies]
 test = ["pytest>=7"]
+# `evaluation perception` only (tracking metrics).
+perception = ["trackers==2.7.1"]
 
 [tool.uv]
 package = false

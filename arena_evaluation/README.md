@@ -108,6 +108,7 @@ arena_evaluation/
 |   |   |-- profiler.py        <- PipelineProfiler (CPU, GPU, RAM)
 |   |   `-- cli.py             <- Benchmark management CLI
 |   |-- mcp/                   <- evaluation domain of the Arena MCP server
+|   |-- perception/            <- People perception against truth (`evaluation perception`)
 |   |-- cli.py                 <- Evaluation pipeline CLI
 |   `-- cli_acoustic.py        <- Acoustic analysis subcommands
 |-- config/
@@ -213,6 +214,15 @@ arena evaluation migrate <run dir> --report migration_report.yaml
 See [docs/migrate.md](docs/migrate.md) for the supported generations, the NULL-and-reason mapping, the
 descriptor synthesis rule, `migration_report.yaml` and the limits.
 
+### 6. People perception
+
+```bash
+arena evaluation benchmark --suite perception --contest perception
+arena evaluation perception --benchmark-dir $ARENA_DATA_DIR/benchmarks/<run_id>
+```
+
+Scores each robot's own pedestrian estimate (`perceived_peds`, recorded when a contestant sets `mobile.peds: perceived`) against the simulator's `arena_peds` and writes `analysis/perception/perception.{json,md}`, one column per contestant. Every `perceived_peds` message is one frame, compared with the truth message nearest in time, moved forward to the frame's stamp with its own velocity. People and estimates more than 10 m from the robot are left out. Truth and estimates are paired one-to-one with the smallest total distance (`scipy`), within 0.5 m. From the pairs come recall, precision, position and velocity error, and recall by distance, by occlusion (the share of 5 sight lines across the person blocked by map walls or nearer people) and by direction (within 35 degrees of the robot's heading, the camera's view, or not). Latency is the recording time minus the sensor stamp. HOTA, MOTA, ID switches and IDF1 come from the `trackers` library (`perception` extra), with similarity 1 - distance / 1 m. The `perception` suite drives a Jackal with an OAK-D camera through random crowds in the airport; the `perception` contest runs HMPNav on the truth and on each detector's estimate. `--videos` also writes a top-down replay of each contestant's first episode (`<contestant>.mp4`: people found in green, missed in red, estimates with id and velocity).
+
 Report manifests are declarative YAML bundles in `configs/reports/<name>/report.yaml`; the seven
 built-in ones are `standard`, `ecological`, `social`, `safety`, `characterization`, `failure_modes`
 and `everything`.
@@ -240,6 +250,7 @@ Commands:
   migrate   Convert a run recorded before the native layout, in place
   validate  Check a suite or contest definition without running it
   acoustic  Acoustic analysis subcommands (list, animate, snapshot)
+  perception  People perception against the simulator's pedestrians (--benchmark-dir, --output-dir, --videos)
 ```
 
 | Flag | Description |
