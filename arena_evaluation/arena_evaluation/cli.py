@@ -2,11 +2,18 @@ import argparse
 import contextlib
 import os
 import pathlib
+import re
 import sys
+from collections.abc import Mapping
 
-from arena_evaluation.processing.pipeline import ProcessingPipeline
-from arena_evaluation.storage.data_root import latest_benchmark
-from arena_evaluation.storage.folder_manager import FolderManager
+import polars as pl
+import polars.exceptions
+
+from arena_evaluation.analytics.catalog import BenchmarkCatalog
+from arena_evaluation.analytics.queries import QueryCatalog, QueryDeclaration
+from arena_evaluation.analytics.sql_engine import PolarsSQLEngine, validate_readonly_sql
+from arena_evaluation.presentation.exports import export_frame
+from arena_evaluation.storage.star_schema import has_fact_tables, has_star_schema
 
 _PATH_ARG_SUBDIRS: dict[str, tuple[str, ...]] = {
     "run_dir": ("recordings", "recording"),
@@ -168,16 +175,16 @@ Examples:
     run_parent.add_argument(
         "--export",
         action="append",
-        choices=("svg", "pdf", "latex"),
+        choices=("svg", "pdf", "latex", "csv", "parquet"),
         default=None,
-        help=("Also export every approved plot as SVG or PDF, and/or the approved tables and figures as LaTeX. Repeatable."),
+        help=("Also export approved figures as SVG/PDF, approved tables as CSV/Parquet, and/or approved tables and figures as LaTeX (plus per-table .tex snippets). Repeatable."),
     )
     run_parent.add_argument(
         "--generate-gifs",
         action="store_true",
         help=("Render each trajectory or animation plot's GIF side artefact during the report build."),
     )
-    run_parent.set_defaults(force_extract=False, force_process=False)
+    run_parent.set_defaults(force_extract=False, force_process=False, tables_only=False)
 
     subparsers.add_parser(
         "extract",
@@ -209,15 +216,79 @@ Examples:
         action="store_true",
         help="Recompute a run whose Star Schema tables already carry the current layout stamp.",
     )
-    subparsers.add_parser(
+    report_parser = subparsers.add_parser(
         "report",
         parents=[run_parent],
-        help="Layer 5: Generate an interactive HTML report from the existing Star Schema tables.",
+        help="Layer 5: Generate an interactive HTML report (or table-only exports) from the existing Star Schema tables.",
+    )
+    report_parser.add_argument(
+        "--tables-only",
+        action="store_true",
+        help="Resolve and export only type: table blocks (skips HTML and static/interactive figure rendering).",
     )
     subparsers.add_parser(
         "plot",
         parents=[run_parent],
         help="Layer 5: Generate static PNG plots only (no HTML report).",
+    )
+
+    query_parser = subparsers.add_parser(
+        "query",
+        help="Execute a stored query or read-only SQL statement against a benchmark and export to CSV, Parquet, or standalone LaTeX.",
+    )
+    query_parser.add_argument(
+        "--benchmark-dir",
+        type=pathlib.Path,
+        nargs="+",
+        metavar="DIR",
+        help="Path to one or more benchmark root directories (defaults to latest under $ARENA_DATA_DIR/benchmarks).",
+    )
+    query_src = query_parser.add_mutually_exclusive_group(required=True)
+    query_src.add_argument(
+        "--stored-query",
+        type=str,
+        metavar="NAME",
+        help="Name of a stored query declaration under configs/queries/ or the run's analysis/queries/.",
+    )
+    query_src.add_argument(
+        "--sql",
+        type=str,
+        metavar="SQL|PATH",
+        help="Read-only SELECT/WITH SQL string or path to a .sql file.",
+    )
+    query_parser.add_argument(
+        "--param",
+        action="append",
+        default=None,
+        metavar="KEY=VALUE",
+        help="Query parameter binding (repeatable).",
+    )
+    query_parser.add_argument(
+        "--export",
+        action="append",
+        choices=("csv", "parquet", "latex"),
+        default=None,
+        help="Export format (repeatable; defaults to parquet).",
+    )
+    query_parser.add_argument(
+        "--output-dir",
+        type=pathlib.Path,
+        default=None,
+        metavar="DIR",
+        help="Destination directory for exported files (default: <benchmark>/analysis/exports).",
+    )
+    query_parser.add_argument(
+        "--name",
+        type=str,
+        default=None,
+        metavar="STEM",
+        help="Output filename stem without extension (default: stored query name or 'query').",
+    )
+    query_parser.add_argument(
+        "--caption",
+        type=str,
+        default=None,
+        help="Optional caption for standalone LaTeX table export.",
     )
 
     migrate_parser = subparsers.add_parser(
@@ -327,7 +398,12 @@ Examples:
         handle_acoustic(args)
         return 0
 
+    if args.command == "query":
+        return _run_query_command(args)
+
     if args.benchmark_dir is None and args.run_dir is None:
+        from arena_evaluation.storage.data_root import latest_benchmark
+
         latest = latest_benchmark()
         if latest is None:
             print("Error: No input directory given and no benchmark runs found.")
@@ -354,6 +430,9 @@ Examples:
 
     failed: list[pathlib.Path] = []
     if args.command in ("extract", "run", "process"):
+        from arena_evaluation.processing.pipeline import ProcessingPipeline
+        from arena_evaluation.storage.folder_manager import FolderManager
+
         force_extract = args.force_extract
 
         if args.run_dir:
@@ -412,6 +491,7 @@ Examples:
         _ctx = profiler.phase("report") if profiler else contextlib.nullcontext()
         with _ctx:
             requested_exports = tuple(args.export or ())
+            table_formats = tuple(dict.fromkeys(name for name in requested_exports if name in ("csv", "parquet", "latex")))
             builder = ReportBuilder.from_dirs(
                 target_dirs,
                 output_dir=output_dir,
@@ -419,15 +499,137 @@ Examples:
                 generate_gifs=args.generate_gifs,
                 vector_formats=tuple(name for name in requested_exports if name in ("svg", "pdf")),
             )
-            builder.build()
-            if "latex" in requested_exports:
-                latex = builder.export_latex(builder.output_dir / "report.tex")
-                print(f"Exported {len(latex.tables)} table(s) and {len(latex.figures)} figure(s) to {latex.path}")
+            if args.tables_only:
+                table_failures = builder.build_tables().checks.failures
+                for failure in table_failures:
+                    print(f"Error: table {failure.plot_id!r} not exported ({failure.stage.value}): {failure.detail}", file=sys.stderr)
+                try:
+                    exported_tables = builder.export_tables(formats=table_formats or ("parquet",))
+                except (RuntimeError, ValueError) as exc:
+                    print(f"Error: {exc}", file=sys.stderr)
+                    return 1
+                print(f"Exported {len(exported_tables.tables)} table(s) to {exported_tables.output_dir}")
+                if table_failures:
+                    return 1
+            else:
+                builder.build()
+                if "latex" in requested_exports:
+                    latex = builder.export_latex(builder.output_dir / "report.tex")
+                    print(f"Exported {len(latex.tables)} table(s) and {len(latex.figures)} figure(s) to {latex.path}")
+                if table_formats:
+                    try:
+                        exported_tables = builder.export_tables(formats=table_formats)
+                    except (RuntimeError, ValueError) as exc:
+                        print(f"No table files exported: {exc}", file=sys.stderr)
+                    else:
+                        print(f"Exported {len(exported_tables.tables)} table(s) to {exported_tables.output_dir}")
         print("Report generation complete.")
 
     if profiler is not None:
         profiler.write_summary()
     return 1 if failed else 0
+
+
+def _typed_param(value: str, declared: object) -> str | int | float | bool:
+    """The value a ``--param`` string spells, kept as text for a parameter declared ``string``."""
+    if isinstance(declared, Mapping) and declared.get("type") == "string":
+        return value
+    if re.fullmatch(r"[+-]?\d+", value):
+        return int(value)
+    if re.fullmatch(r"[+-]?(\d+\.\d*|\.?\d+)([eE][+-]?\d+)?", value):
+        return float(value)
+    return {"true": True, "false": False}.get(value.lower(), value)
+
+
+def _parse_cli_params(raw_params: list[str] | None) -> dict[str, str]:
+    parsed: dict[str, str] = {}
+    for item in raw_params or []:
+        if "=" not in item:
+            raise ValueError(f"Invalid --param {item!r}; expected KEY=VALUE.")
+        key, value = item.split("=", 1)
+        key = key.strip()
+        if not key:
+            raise ValueError(f"Invalid --param {item!r}; parameter key cannot be empty.")
+        parsed[key] = value
+    return parsed
+
+
+def _run_query_command(args: argparse.Namespace) -> int:
+    benchmark_dirs = args.benchmark_dir
+    if not benchmark_dirs:
+        from arena_evaluation.storage.data_root import latest_benchmark
+
+        latest = latest_benchmark()
+        if latest is None:
+            print("Error: No input directory given and no benchmark runs found.", file=sys.stderr)
+            return 1
+        benchmark_dirs = [latest]
+
+    for d in benchmark_dirs:
+        if not d.exists() or not d.is_dir():
+            print(f"Error: directory does not exist: {d}", file=sys.stderr)
+            return 1
+        if not has_star_schema(d):
+            print(f"Error: benchmark {d} has no Star Schema tables.", file=sys.stderr)
+            return 1
+
+    try:
+        params = _parse_cli_params(args.param)
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+    first_dir = benchmark_dirs[0]
+    try:
+        if args.stored_query is not None:
+            decl = QueryCatalog(run_dir=first_dir).get_query(args.stored_query)
+            sql_text = decl.render_sql({key: _typed_param(value, decl.parameters.get(key)) for key, value in params.items()})
+            default_stem = decl.name
+            default_caption = decl.title or decl.name
+        else:
+            raw_sql = str(args.sql)
+            sql_path = pathlib.Path(raw_sql) if raw_sql.endswith(".sql") else None
+            sql_source = sql_path.read_text(encoding="utf-8") if sql_path is not None else raw_sql
+            if params:
+                values = {key: _typed_param(value, None) for key, value in params.items()}
+                sql_text = QueryDeclaration(name="ad_hoc", description="", sql=sql_source, parameters=values).render_sql()
+            else:
+                sql_text = validate_readonly_sql(sql_source)
+            default_stem = sql_path.stem if sql_path is not None else "query"
+            default_caption = args.name or default_stem
+
+        frames: list[pl.DataFrame] = []
+        for bench_dir in benchmark_dirs:
+            catalog = BenchmarkCatalog.open(bench_dir)
+            engine = PolarsSQLEngine(catalog)
+            if not has_fact_tables(bench_dir):
+                if engine.reads_fact_tables(sql_text):
+                    raise ValueError(f"benchmark {bench_dir} has no fact_* tables, which this query reads; run `arena evaluation process` first.")
+                print(f"Warning: benchmark {bench_dir} has no fact_* tables, so only its dimension and telemetry tables hold data. `arena evaluation process` adds the metrics.", file=sys.stderr)
+            df = engine.query(sql_text)
+            if len(benchmark_dirs) > 1:
+                df = df.with_columns(pl.lit(bench_dir.name).alias("run"))
+            frames.append(df)
+        result_df = frames[0] if len(frames) == 1 else pl.concat(frames, how="diagonal_relaxed")
+    except (ValueError, TypeError, KeyError, OSError, RuntimeError, polars.exceptions.PolarsError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+    formats = tuple(dict.fromkeys(args.export or ("parquet",)))
+    out_dir = args.output_dir or (first_dir / "analysis" / "exports")
+    stem = args.name or default_stem
+    caption = args.caption if args.caption is not None else default_caption
+    extensions = {"csv": ".csv", "parquet": ".parquet", "latex": ".tex"}
+
+    try:
+        for fmt in formats:
+            target = out_dir / f"{stem}{extensions[fmt]}"
+            exported = export_frame(result_df, target, fmt, caption=caption)
+            print(f"Exported {exported.row_count} row(s) to {exported.path}")
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    return 0
 
 
 def main():

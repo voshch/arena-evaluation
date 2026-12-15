@@ -19,6 +19,7 @@ __all__ = [
     "empty_dimension",
     "episode_directories",
     "episode_directory_id",
+    "has_fact_tables",
     "has_star_schema",
     "scan_dimensions",
     "scan_fact_views",
@@ -83,6 +84,14 @@ MERGE_MANIFEST_FILENAME: Final[str] = "merge.yaml"
 def has_star_schema(benchmark_dir: pathlib.Path) -> bool:
     """True when ``benchmark_dir`` has its Star Schema root dimension table or merge manifest."""
     return (benchmark_dir / DIMENSION_TABLES["dim_episodes"].relative_path()).is_file() or (benchmark_dir / MERGE_MANIFEST_FILENAME).is_file()
+
+
+def has_fact_tables(benchmark_dir: pathlib.Path) -> bool:
+    """True when ``benchmark_dir`` has at least one processed ``fact_*`` table or is a merged run."""
+    if (benchmark_dir / MERGE_MANIFEST_FILENAME).is_file():
+        return True
+    ep_dirs = episode_directories(benchmark_dir)
+    return any((ep_dir / table.relative_path()).is_file() for ep_dir in ep_dirs for table in FACT_TABLES.values())
 
 
 def scan_dimensions(benchmark_dir: pathlib.Path) -> dict[str, pl.LazyFrame]:
