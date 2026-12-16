@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import io
 import pathlib
-import threading
 from collections.abc import Callable
 
 import pytest
@@ -27,39 +25,29 @@ from arena_evaluation.processing.telemetry.messages import robot_id_of, topic_pa
 _CONVERTER = rosbag2_py.ConverterOptions(input_serialization_format="cdr", output_serialization_format="cdr")
 
 
-def _bare_node(
-    *,
-    record_rates_hz: dict[str, float] | None = None,
-    current_time: int | None = None,
-) -> DataRecorderNode:
-    """A DataRecorderNode carrying only the attributes the logic under test needs."""
-    node = DataRecorderNode.__new__(DataRecorderNode)
-    node.log_file = io.StringIO()
-    node.log_file_path = None
-    node.current_time = current_time
-    node.is_shutting_down = False
-    node.writer = None
-    node.writer_lock = threading.Lock()
-    node.current_episode_dir = None
-    node.current_metadata = None
-    node.recorded_topics = set()
-    node.latched_topic_names = set()
-    node._pre_episode_buffer = []
-    node._pre_clock_buffer = []
-    node._topic_registry = {}
-    node.topics_metadata = {}
-    node._write_success_count = 0
-    node._write_drop_count = 0
-    node._throttle_gates = {}
-    node._tf_lock = threading.Lock()
-    node._tf_last_written = {}
-    node._tf_intervals_ns = {}
-    node.record_rates_hz = record_rates_hz if record_rates_hz is not None else {}
-    node.tf_frames = []
-    node.env_ns_root = "/env_0"
-    node.qos = object()
-    node.latched_qos = object()
-    return node
+@pytest.fixture
+def make_node(tmp_path_factory):
+    nodes = []
+
+    def build(
+        *,
+        record_rates_hz: dict[str, float] | None = None,
+        current_time: int | None = None,
+    ) -> DataRecorderNode:
+        root = tmp_path_factory.mktemp("recorder")
+        node = DataRecorderNode(
+            namespace="env_0",
+            parameter_overrides=[Parameter("record_data_dir", value=str(root / "episodes"))],
+        )
+        nodes.append(node)
+        node.current_time = current_time
+        node.record_rates_hz = record_rates_hz if record_rates_hz is not None else {}
+        node.tf_frames = []
+        return node
+
+    yield build
+    for node in nodes:
+        node.destroy_node()
 
 
 def _mcap_rows(path: pathlib.Path) -> list[tuple[str, bytes, int]]:
@@ -133,11 +121,11 @@ def _robot_state(namespace: str, model: str) -> RobotState:
     return state
 
 
-def _config_node(tmp_path: pathlib.Path, text: str) -> DataRecorderNode:
+def _config_node(make_node: Callable[..., DataRecorderNode], tmp_path: pathlib.Path, text: str) -> DataRecorderNode:
     config_dir = tmp_path / "share" / "config"
     config_dir.mkdir(parents=True)
     (config_dir / "data_recorder_config.yaml").write_text(text)
-    node = _bare_node()
+    node = make_node()
     node.base_dir = str(tmp_path / "share")
     return node
 
@@ -178,21 +166,22 @@ def test_initialpose_without_a_robot_frame_stays_at_the_environment(
 
 
 def test_a_config_still_carrying_record_frequencies_is_refused_with_the_hint(
+    make_node,
     tmp_path: pathlib.Path,
 ):
-    node = _config_node(tmp_path, "record_frequencies:\n  default: 20.0\n")
+    node = _config_node(make_node, tmp_path, "record_frequencies:\n  default: 20.0\n")
     with pytest.raises(ValueError, match="record_rates_hz"):
         node.read_config()
 
 
-def test_a_negative_record_rate_is_refused(tmp_path: pathlib.Path):
-    node = _config_node(tmp_path, 'record_rates_hz:\n  "/env_0/jackal/scan": -1.0\n')
+def test_a_negative_record_rate_is_refused(make_node, tmp_path: pathlib.Path):
+    node = _config_node(make_node, tmp_path, 'record_rates_hz:\n  "/env_0/jackal/scan": -1.0\n')
     with pytest.raises(ValueError, match="record_rates_hz"):
         node.read_config()
 
 
-def test_a_rate_of_zero_passes_every_message(tmp_path: pathlib.Path):
-    node = _bare_node(record_rates_hz={"/cmd_vel": 0.0})
+def test_a_rate_of_zero_passes_every_message(make_node, tmp_path: pathlib.Path):
+    node = make_node(record_rates_hz={"/cmd_vel": 0.0})
     read = _bag(node, tmp_path / "bag")
     node._register_topic("/cmd_vel", String)
     callback = node._create_throttled_callback("/cmd_vel")

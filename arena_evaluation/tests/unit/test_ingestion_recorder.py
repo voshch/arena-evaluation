@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import io
 import json
 import os
 import pathlib
@@ -85,75 +84,32 @@ def _make_run_metadata(**overrides) -> RunMetadata:
     return RunMetadata(**kwargs)
 
 
-def _bare_node(**overrides) -> DataRecorderNode:
-    """A DataRecorderNode carrying only the attributes the logic under test needs, logging to a buffer."""
-    node = DataRecorderNode.__new__(DataRecorderNode)
-    node.log_file = io.StringIO()
-    node.log_file_path = None
-    node.current_time = None
-    node.current_metadata = None
-    node.current_metadata_path = None
-    node.current_episode_id = None
-    node.current_episode_dir = None
-    node.current_sim_episode_id = None
-    node.is_shutting_down = False
-    node.recorded_topics = set()
-    node.latched_topic_names = set()
-    node._throttle_gates = {}
-    node.record_rates_hz = {}
-    node._clock_received_count = 0
-    node._write_success_count = 0
-    node._write_drop_count = 0
-    node.writer = None
-    node.writer_lock = threading.Lock()
-    node._tf_lock = threading.Lock()
-    node._tf_last_written = {}
-    node._tf_intervals_ns = {}
-    node.tf_frames = list(_TF_FRAMES)
-    node._topic_registry = {}
-    node.topics_metadata = {}
-    node._pre_episode_buffer = []
-    node._pre_clock_buffer = []
-    node.qos = object()
-    node.tf_qos = object()
-    node.latched_qos = object()
-    node._seen_episodes = set()
-    node._record_history = {}
-    node._written_records = set()
-    node.episodes_recorded = 0
-    node._episode_id_offset = 0
-    node.episodes_root = None
-    node.robot_model = "unknown"
-    node.simulator = "gazebo"
-    node.physics = "mujoco"
-    node.known_robots = set()
-    node._robot_params = {}
-    node._robot_snapshots = {}
-    node._recorded_rows = {}
-    node._unresolved_types = set()
-    node.subs = []
-    node._state_types = {}
-    # metadata-writing attributes used by _write_episode_metadata
-    node.benchmark_id = ""
-    node.planner = ""
-    node.stage = ""
-    node.map_name = ""
-    node.env_ns_root = ""
-    node.is_reference = False
-    node.reference_type = None
-    node.suite_name = ""
-    node.contest_name = ""
-    node.episodes_requested = 0
-    node.local_planner = ""
-    node.inter_planner = ""
-    node.workspace_dir = ""
-    for key, value in overrides.items():
-        setattr(node, key, value)
-    return node
+@pytest.fixture
+def make_node(tmp_path_factory):
+    nodes = []
+
+    def build(**overrides) -> DataRecorderNode:
+        root = tmp_path_factory.mktemp("recorder")
+        node = DataRecorderNode(
+            parameter_overrides=[
+                Parameter("record_data_dir", value=str(root / "episodes")),
+                Parameter("sim", value="gazebo"),
+                Parameter("sim.physics", value="mujoco"),
+            ]
+        )
+        nodes.append(node)
+        node.tf_frames = list(_TF_FRAMES)
+        for key, value in overrides.items():
+            setattr(node, key, value)
+        return node
+
+    yield build
+    for node in nodes:
+        node.destroy_node()
 
 
 def _log(node: DataRecorderNode, level: str) -> list[str]:
-    return [line for line in node.log_file.getvalue().splitlines() if f"[{level}]" in line]
+    return [line for line in node.log_file_path.read_text().splitlines() if f"[{level}]" in line]
 
 
 def _string(data: str) -> String:
@@ -303,8 +259,8 @@ def test_constructor_data_root_creates_runs_uuid(tmp_path, fake_share):
 # Throttling / callbacks
 
 
-def test_throttled_callback_respects_the_rate_gate(tmp_path):
-    node = _bare_node(record_rates_hz={"/cmd_vel": 20.0})
+def test_throttled_callback_respects_the_rate_gate(make_node, tmp_path):
+    node = make_node(record_rates_hz={"/cmd_vel": 20.0})
     read = _bag(node, tmp_path / "bag")
     node._register_topic("/cmd_vel", String)
     node.current_time = 0
@@ -320,21 +276,21 @@ def test_throttled_callback_respects_the_rate_gate(tmp_path):
     assert _strings(read()) == [(0, "m1"), (50_000_000, "m3"), (100_000_000, "m5")]
 
 
-def test_throttled_callback_buffers_before_first_clock():
-    node = _bare_node()
+def test_throttled_callback_buffers_before_first_clock(make_node):
+    node = make_node()
     cb = node._create_throttled_callback("/cmd_vel")
     cb("m1")
     assert node._pre_clock_buffer == [("/cmd_vel", "m1")]
     assert node._write_drop_count == 0
 
 
-def test_throttled_callback_drops_message_when_clock_buffer_already_flushed(tmp_path):
+def test_throttled_callback_drops_message_when_clock_buffer_already_flushed(make_node, tmp_path):
     # after the first clock tick flushes a non-empty buffer, the buffer is set
     # to None; a pre-clock message arriving afterwards is simply discarded
-    node = _bare_node()
+    node = make_node()
     read = _bag(node, tmp_path / "bag")
     node._register_topic("/a", String)
-    node._pre_clock_buffer = [("/a", _string("m0"))]
+    node._create_throttled_callback("/a")(_string("m0"))
     node.clock_callback(Clock())  # flush path drops _pre_clock_buffer
     assert node._pre_clock_buffer is None
     node.current_time = None
@@ -343,8 +299,8 @@ def test_throttled_callback_drops_message_when_clock_buffer_already_flushed(tmp_
     assert _strings(read()) == [(0, "m0")]
 
 
-def test_unthrottled_callback_buffers_before_first_clock():
-    node = _bare_node()
+def test_unthrottled_callback_buffers_before_first_clock(make_node):
+    node = make_node()
     cb = node._create_unthrottled_callback("/scan")
     cb("a")
     assert node._pre_clock_buffer == [("/scan", "a")]
@@ -352,12 +308,13 @@ def test_unthrottled_callback_buffers_before_first_clock():
 
 
 def test_unthrottled_callback_discards_message_when_clock_buffer_already_flushed(
+    make_node,
     tmp_path,
 ):
-    node = _bare_node()
+    node = make_node()
     read = _bag(node, tmp_path / "bag")
     node._register_topic("/a", String)
-    node._pre_clock_buffer = [("/a", _string("m0"))]
+    node._create_unthrottled_callback("/a")(_string("m0"))
     node.clock_callback(Clock())
     node.current_time = None
     cb = node._create_unthrottled_callback("/scan")
@@ -368,8 +325,8 @@ def test_unthrottled_callback_discards_message_when_clock_buffer_already_flushed
 # Clock handling
 
 
-def test_tf_bone_frames_are_capped_while_root_frames_pass_every_stamp(tmp_path):
-    node = _bare_node(current_time=1_000_000_000)
+def test_tf_bone_frames_are_capped_while_root_frames_pass_every_stamp(make_node, tmp_path):
+    node = make_node(current_time=1_000_000_000)
     read = _tf_bag(node, tmp_path)
     root = ("map", "body_env_0_agent_2", 0.0)
     bone = ("body_env_0_agent_2", "l_p_collar_env_0_agent_2", 0.0)
@@ -384,8 +341,8 @@ def test_tf_bone_frames_are_capped_while_root_frames_pass_every_stamp(tmp_path):
     assert bone_stamps == [0, 200_000_000, 400_000_000]
 
 
-def test_tf_callback_buffers_before_first_clock_and_writes_at_header_stamps(tmp_path):
-    node = _bare_node()
+def test_tf_callback_buffers_before_first_clock_and_writes_at_header_stamps(make_node, tmp_path):
+    node = make_node()
     read = _tf_bag(node, tmp_path)
     node._tf_callback(_tf_message(("map", "odom", 1.0, 5_000_000)))
     node._tf_callback(_tf_message(("odom", "base_link", 3.0, 7_000_000)))
@@ -403,8 +360,8 @@ def test_tf_callback_buffers_before_first_clock_and_writes_at_header_stamps(tmp_
     assert node._pre_clock_buffer is None
 
 
-def test_stop_episode_keeps_the_transforms_already_written(tmp_path):
-    node = _bare_node(current_sim_episode_id=3, current_time=50_000_000)
+def test_stop_episode_keeps_the_transforms_already_written(make_node, tmp_path):
+    node = make_node(current_sim_episode_id=3, current_time=50_000_000)
     read = _tf_bag(node, tmp_path)
     node._tf_callback(_tf_message(("map", "odom", 1.0, 50_000_000)))
 
@@ -414,8 +371,8 @@ def test_stop_episode_keeps_the_transforms_already_written(tmp_path):
     assert _tf_writes(read()) == [(50_000_000, {"odom": 1.0})]
 
 
-def test_clock_backward_jump_clears_the_tf_frame_state():
-    node = _bare_node(current_time=10_000_000_000)
+def test_clock_backward_jump_clears_the_tf_frame_state(make_node):
+    node = make_node(current_time=10_000_000_000)
     node._tf_callback(_tf_message(("map", "odom", 1.0, 9_000_000_000)))
     assert node._tf_last_written == {(b"map", b"odom"): 9_000_000_000}
     msg = Clock()
@@ -429,22 +386,22 @@ def test_clock_backward_jump_clears_the_tf_frame_state():
 # Writer plumbing: _register_topic / _ensure_topic_in_bag / _write_to_bag_at
 
 
-def test_register_topic_fallback_to_str_when_no_module():
-    node = _bare_node()
+def test_register_topic_fallback_to_str_when_no_module(make_node):
+    node = make_node()
     node._register_topic("/mystery", object())
     assert node._topic_registry["/mystery"].type == str(object())
 
 
-def test_write_to_bag_at_noop_when_shutting_down(tmp_path):
-    node = _bare_node(is_shutting_down=True)
+def test_write_to_bag_at_noop_when_shutting_down(make_node, tmp_path):
+    node = make_node(is_shutting_down=True)
     read = _bag(node, tmp_path / "bag")
     node._register_topic("/cmd_vel", String)
     node._write_to_bag_at("/cmd_vel", String(), 1)
     assert read() == []
 
 
-def test_write_to_bag_at_serialization_failure_logs_error(tmp_path):
-    node = _bare_node()
+def test_write_to_bag_at_serialization_failure_logs_error(make_node, tmp_path):
+    node = make_node()
     read = _bag(node, tmp_path / "bag")
     node._register_topic("/cmd_vel", String)
     node._write_to_bag_at("/cmd_vel", object(), 1)
@@ -452,8 +409,8 @@ def test_write_to_bag_at_serialization_failure_logs_error(tmp_path):
     assert any("Serialization failed" in e for e in _log(node, "ERROR"))
 
 
-def test_write_to_bag_at_writer_error_is_logged(tmp_path):
-    node = _bare_node()
+def test_write_to_bag_at_writer_error_is_logged(make_node, tmp_path):
+    node = make_node()
     _bag(node, tmp_path / "bag")
     node._register_topic("/cmd_vel", String)
     node.writer.close()
@@ -466,9 +423,10 @@ def test_write_to_bag_at_writer_error_is_logged(tmp_path):
 
 
 def test_write_to_bag_at_raw_bytes_reach_the_bag_unchanged(
+    make_node,
     tmp_path: pathlib.Path,
 ) -> None:
-    node = _bare_node()
+    node = make_node()
     read = _bag(node, tmp_path / "bag")
     node._register_topic("/cmd_vel", Twist)
 
@@ -588,8 +546,8 @@ def test_optional_recorded_row_is_subscribed_latched_only_when_listed(
 # Episode lifecycle: _begin_episode / _stop_episode / start_episode service
 
 
-def test_begin_episode_opens_new_episode_once(tmp_path):
-    node = _recording_node(tmp_path)
+def test_begin_episode_opens_new_episode_once(make_node, tmp_path):
+    node = _recording_node(make_node, tmp_path)
     assert node._begin_episode(7, source="episode_record") is True
     assert node._begin_episode(7) is False
     assert node.episodes_recorded == 1
@@ -598,8 +556,8 @@ def test_begin_episode_opens_new_episode_once(tmp_path):
     node._close_current_writer()
 
 
-def test_stop_episode_ignores_stale_episode(tmp_path):
-    node = _bare_node(current_sim_episode_id=3)
+def test_stop_episode_ignores_stale_episode(make_node, tmp_path):
+    node = make_node(current_sim_episode_id=3)
     read = _bag(node, tmp_path / "bag")
     writer = node.writer
     node._stop_episode(5, outcome_state=2)
@@ -607,8 +565,8 @@ def test_stop_episode_ignores_stale_episode(tmp_path):
     read()
 
 
-def test_stop_episode_metadata_write_failure_still_closes(tmp_path):
-    node = _bare_node(
+def test_stop_episode_metadata_write_failure_still_closes(make_node, tmp_path):
+    node = make_node(
         current_sim_episode_id=3,
         current_metadata=_make_run_metadata(),
         current_metadata_path=_unwritable(tmp_path / "episode_003.yaml"),
@@ -623,8 +581,8 @@ def _service_request(**fields) -> RecordEpisode.Request:
     return RecordEpisode.Request(**{"episode_id": 9, "command": RecordEpisode.Request.COMMAND_START, **fields})
 
 
-def test_service_callback_unknown_command():
-    node = _bare_node()
+def test_service_callback_unknown_command(make_node):
+    node = make_node()
     resp = RecordEpisode.Response()
     node._start_episode_service_callback(_service_request(command=7), resp)
     assert resp.success is False
@@ -801,8 +759,8 @@ def test_discovered_interactions_are_written_unthrottled(state_node):
 # Episode metadata: write / finalize / update-from-EpisodeRecord
 
 
-def test_update_metadata_from_episode_populates_fields(tmp_path):
-    node = _bare_node(
+def test_update_metadata_from_episode_populates_fields(make_node, tmp_path):
+    node = make_node(
         current_metadata=_make_run_metadata(robot_model=["unknown"], map="unknown"),
         current_sim_episode_id=7,
     )
@@ -838,8 +796,8 @@ def test_update_metadata_from_episode_populates_fields(tmp_path):
     assert yaml.safe_load((tmp_path / "episode.yaml").read_text())["map"] == "hospital_1"
 
 
-def test_update_metadata_from_episode_write_failure_logged(tmp_path):
-    node = _bare_node(current_metadata=_make_run_metadata(), current_sim_episode_id=3)
+def test_update_metadata_from_episode_write_failure_logged(make_node, tmp_path):
+    node = make_node(current_metadata=_make_run_metadata(), current_sim_episode_id=3)
     node.current_metadata_path = _unwritable(tmp_path / "episode.yaml")
     node._update_metadata_from_episode(_episode_message())
     assert any("Failed to update episode metadata" in e for e in _log(node, "ERROR"))
@@ -862,8 +820,8 @@ def test_update_metadata_from_episode_write_failure_logged(tmp_path):
         (ParameterType.PARAMETER_STRING_ARRAY, "string_array_value", ["a", "b"]),
     ],
 )
-def test_param_value_to_py_maps_known_types(ptype, field, value):
-    node = _bare_node()
+def test_param_value_to_py_maps_known_types(make_node, ptype, field, value):
+    node = make_node()
     pv = ParameterValue(type=ptype, **{field: value})
     assert node._param_value_to_py(pv) == value
 
@@ -871,10 +829,10 @@ def test_param_value_to_py_maps_known_types(ptype, field, value):
 # _start_episode_recording
 
 
-def _recording_node(tmp_path, **overrides):
+def _recording_node(make_node, tmp_path, **overrides):
     episodes_root = tmp_path / "episodes"
     episodes_root.mkdir()
-    node = _bare_node(
+    node = make_node(
         episodes_root=episodes_root,
         base_dir=str(tmp_path / "share"),  # no config dir -> "no compression" path
         benchmark_id="b1",
@@ -895,10 +853,11 @@ def _recording_node(tmp_path, **overrides):
     return node
 
 
-def test_start_episode_recording_opens_writer_and_flushes_buffer(tmp_path):
-    node = _recording_node(tmp_path, current_sim_episode_id=None)
+def test_start_episode_recording_opens_writer_and_flushes_buffer(make_node, tmp_path):
+    node = _recording_node(make_node, tmp_path, current_sim_episode_id=None)
     node._register_topic("/env_0/state/episode", EpisodeRecord)
-    node._pre_episode_buffer = [("/env_0/state/episode", b"\x01\x02", 12345)]
+    node.latched_topic_names.add("env_0/state/episode")
+    node._write_to_bag_at("/env_0/state/episode", b"\x01\x02", 12345)
 
     node._start_episode_recording(7)
 
@@ -923,8 +882,8 @@ def test_start_episode_recording_opens_writer_and_flushes_buffer(tmp_path):
     assert _mcap_rows(ep_dir / "episode_000.mcap") == [("env_0/state/episode", b"\x01\x02", 12345)]
 
 
-def test_start_episode_recording_writer_failure_sets_writer_none(tmp_path):
-    node = _recording_node(tmp_path)
+def test_start_episode_recording_writer_failure_sets_writer_none(make_node, tmp_path):
+    node = _recording_node(make_node, tmp_path)
     config_dir = tmp_path / "share" / "config"
     config_dir.mkdir(parents=True)
     (config_dir / "mcap_writer_options.yaml").write_text("{{{{ not yaml")
@@ -950,11 +909,11 @@ def _episode_dir_with_bag(tmp_path):
     return ep_dir
 
 
-def _recorded_episode(tmp_path):
+def _recorded_episode(make_node, tmp_path):
     """A node mid-episode with a real bag of three messages under episode_000."""
     ep_dir = tmp_path / "episode_000"
     ep_dir.mkdir()
-    node = _bare_node(
+    node = make_node(
         current_episode_dir=ep_dir,
         current_metadata=_make_run_metadata(),
         current_metadata_path=ep_dir / "episode_000.yaml",
@@ -966,8 +925,8 @@ def _recorded_episode(tmp_path):
     return node, ep_dir
 
 
-def test_close_current_writer_flattens_mcap_files_and_merges_rosbag_metadata(tmp_path):
-    node, ep_dir = _recorded_episode(tmp_path)
+def test_close_current_writer_flattens_mcap_files_and_merges_rosbag_metadata(make_node, tmp_path):
+    node, ep_dir = _recorded_episode(make_node, tmp_path)
     (ep_dir / "episode_000" / "episode_000_1.mcap").write_bytes(b"mcap-bytes")
 
     node._close_current_writer()
@@ -985,9 +944,9 @@ def test_close_current_writer_flattens_mcap_files_and_merges_rosbag_metadata(tmp
     assert data["recorded_topics"] == ["cmd_vel"]
 
 
-def test_close_current_writer_close_error_is_logged(tmp_path):
+def test_close_current_writer_close_error_is_logged(make_node, tmp_path):
     ep_dir = _episode_dir_with_bag(tmp_path)
-    node = _bare_node()
+    node = make_node()
     node.writer = object()
     node.current_episode_dir = ep_dir
     node.current_metadata = _make_run_metadata()
@@ -998,13 +957,13 @@ def test_close_current_writer_close_error_is_logged(tmp_path):
     assert (ep_dir / "episode_000.mcap").exists()
 
 
-def test_close_current_writer_move_failure_is_logged(tmp_path):
+def test_close_current_writer_move_failure_is_logged(make_node, tmp_path):
     ep_dir = _episode_dir_with_bag(tmp_path)
     (ep_dir / "episode_000.mcap").mkdir()
     blocked = ep_dir / "episode_000_episode_000_0.mcap"
     blocked.mkdir()
     (blocked / "episode_000_0.mcap").write_bytes(b"taken")
-    node = _bare_node()
+    node = make_node()
     _bag(node, tmp_path / "elsewhere")
     node.current_episode_dir = ep_dir
     node.current_metadata = _make_run_metadata()
@@ -1016,13 +975,13 @@ def test_close_current_writer_move_failure_is_logged(tmp_path):
     assert (ep_dir / "episode_000" / "episode_000_0.mcap").exists()  # untouched
 
 
-def test_close_current_writer_corrupt_rosbag_metadata_is_logged(tmp_path):
+def test_close_current_writer_corrupt_rosbag_metadata_is_logged(make_node, tmp_path):
     ep_dir = tmp_path / "episode_000"
     inner = ep_dir / "episode_000"
     inner.mkdir(parents=True)
     (inner / "episode_000_0.mcap").write_bytes(b"x")
     (inner / "metadata.yaml").write_text("{{{{ not yaml")
-    node = _bare_node()
+    node = make_node()
     _bag(node, tmp_path / "elsewhere")
     node.current_episode_dir = ep_dir
     node.current_metadata = _make_run_metadata()
@@ -1035,8 +994,8 @@ def test_close_current_writer_corrupt_rosbag_metadata_is_logged(tmp_path):
 # Shutdown / lifecycle
 
 
-def test_finalize_closes_writer_once(tmp_path, capsys):
-    node = _bare_node()
+def test_finalize_closes_writer_once(make_node, tmp_path, capsys):
+    node = make_node()
     _bag(node, tmp_path / "bag")
     node.finalize()
     assert node.is_shutting_down is True
@@ -1051,10 +1010,17 @@ def test_destroy_node_calls_finalize(tmp_path):
     assert node.is_shutting_down is True
 
 
-def test_log_methods_print_when_rclpy_not_initialized():
-    script = "from arena_evaluation.ingestion.recorder import DataRecorderNode\nnode = DataRecorderNode.__new__(DataRecorderNode)\nnode.log_file = None\nnode._log_info('info-msg')\nnode._log_warn('warn-msg')\nnode._log_error('error-msg')\n"
+def test_log_methods_print_when_rclpy_not_initialized(tmp_path):
+    script = (
+        "import sys\nimport rclpy\nfrom rclpy.parameter import Parameter\n"
+        "from arena_evaluation.ingestion.recorder import DataRecorderNode\n"
+        "rclpy.init()\n"
+        "node = DataRecorderNode(parameter_overrides=[Parameter('record_data_dir', value=sys.argv[1])])\n"
+        "node.log_file = None\nrclpy.shutdown()\n"
+        "node._log_info('info-msg')\nnode._log_warn('warn-msg')\nnode._log_error('error-msg')\n"
+    )
     out = subprocess.run(
-        [sys.executable, "-c", script],
+        [sys.executable, "-c", script, str(tmp_path / "episodes")],
         capture_output=True,
         text=True,
         timeout=60,
@@ -1065,8 +1031,8 @@ def test_log_methods_print_when_rclpy_not_initialized():
     assert "[DataRecorder] [ERROR] error-msg" in out
 
 
-def test_finalize_tolerates_signal_registration_failure():
-    node = _bare_node()
+def test_finalize_tolerates_signal_registration_failure(make_node):
+    node = make_node()
     off_the_main_thread = threading.Thread(target=node.finalize)
     off_the_main_thread.start()
     off_the_main_thread.join()
@@ -1214,8 +1180,8 @@ def test_robots_fleet_callback_rewrites_the_snapshot_when_the_params_change(env_
     assert before["hash"] != after["hash"]
 
 
-def test_a_runtime_hash_mismatch_warns_and_stores_both_hashes(tmp_path):
-    node = _bare_node(run_dir=tmp_path)
+def test_a_runtime_hash_mismatch_warns_and_stores_both_hashes(make_node, tmp_path):
+    node = make_node(run_dir=tmp_path)
     stale = "0" * 64
 
     snapshot = node._snapshot_robot_caps("robot_0", "jackal", {"caps:hash": stale})
@@ -1227,8 +1193,8 @@ def test_a_runtime_hash_mismatch_warns_and_stores_both_hashes(tmp_path):
     assert written["hash"] != stale
 
 
-def test_a_matching_runtime_hash_is_not_recorded_twice(tmp_path):
-    node = _bare_node(run_dir=tmp_path)
+def test_a_matching_runtime_hash_is_not_recorded_twice(make_node, tmp_path):
+    node = make_node(run_dir=tmp_path)
     from arena_robots.fleet import instance_caps
 
     runtime_hash = instance_caps("jackal", {}).snapshot()["hash"]
@@ -1239,16 +1205,16 @@ def test_a_matching_runtime_hash_is_not_recorded_twice(tmp_path):
     assert "runtime_hash" not in yaml.safe_load((tmp_path / "robots" / "robot_0" / "caps_snapshot.yaml").read_text())
 
 
-def test_a_robot_namespace_with_slashes_is_flattened_in_the_snapshot_path(tmp_path):
-    node = _bare_node(run_dir=tmp_path)
+def test_a_robot_namespace_with_slashes_is_flattened_in_the_snapshot_path(make_node, tmp_path):
+    node = make_node(run_dir=tmp_path)
 
     node._snapshot_robot_caps("env_0/robot_0", "jackal", {})
 
     assert (tmp_path / "robots" / "env_0_robot_0" / "caps_snapshot.yaml").is_file()
 
 
-def test_a_model_that_does_not_resolve_records_no_snapshot(tmp_path):
-    node = _bare_node(run_dir=tmp_path)
+def test_a_model_that_does_not_resolve_records_no_snapshot(make_node, tmp_path):
+    node = make_node(run_dir=tmp_path)
 
     assert node._snapshot_robot_caps("robot_0", "no_such_robot", {}) is None
     assert not (tmp_path / "robots").exists()

@@ -1,3 +1,4 @@
+import pathlib
 import signal
 import subprocess
 import sys
@@ -7,19 +8,17 @@ import time
 _SCRIPT = textwrap.dedent(
     """
     import asyncio
+    import pathlib
     import sys
     import time
 
-    from arena_rclpy_mixins import ArenaMixinNode
+    from arena_evaluation.benchmark.config import Contest, Contestant, Suite
     from arena_evaluation.benchmark.runner import BenchmarkRunner
+    from arena_evaluation.benchmark.state import Manifest, RunDir
 
 
     class Runner(BenchmarkRunner):
         shutdown_deadline_s = 3.0
-
-        def __init__(self):
-            ArenaMixinNode.__init__(self, "runner_shutdown_test")
-            self._progress = None
 
         async def setup(self):
             print("running", flush=True)
@@ -30,7 +29,34 @@ _SCRIPT = textwrap.dedent(
                 time.sleep(3600)
 
 
-    Runner.run_main()
+    manifest = Manifest(
+        run_id="run",
+        created_at="2026-10-13T00:00:00+00:00",
+        arena_git_sha=None,
+        arena_git_dirty=False,
+        cli_args=[],
+        env_n=1,
+        headless=True,
+        config_hash="0" * 40,
+        simulator=None,
+        scale_episodes=1.0,
+        suite_name="suite",
+        contest_name="contest",
+        suite={},
+        contest=[],
+        steps=[],
+    )
+    Runner.run_main(
+        Suite(name="suite", stages=[]),
+        Contest(name="contest", description=None, contestants=[Contestant(name="dwb", args={})]),
+        simulator=None,
+        physics=None,
+        scale_episodes=1.0,
+        env_n=1,
+        run_id="run",
+        headless=True,
+        run_dir=RunDir.create(pathlib.Path(sys.argv[2]), "run", manifest),
+    )
     print("returned", flush=True)
     time.sleep(5.0)
     sys.exit(Runner.exit_code)
@@ -38,9 +64,9 @@ _SCRIPT = textwrap.dedent(
 )
 
 
-def _start(mode: str) -> subprocess.Popen[str]:
+def _start(mode: str, run_root: pathlib.Path) -> subprocess.Popen[str]:
     process = subprocess.Popen(
-        [sys.executable, "-c", _SCRIPT, mode],
+        [sys.executable, "-c", _SCRIPT, mode, str(run_root)],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -50,8 +76,8 @@ def _start(mode: str) -> subprocess.Popen[str]:
     return process
 
 
-def test_hung_shutdown_exits_at_the_deadline_with_a_stack_dump() -> None:
-    process = _start("hang")
+def test_hung_shutdown_exits_at_the_deadline_with_a_stack_dump(tmp_path: pathlib.Path) -> None:
+    process = _start("hang", tmp_path)
     start = time.monotonic()
     process.send_signal(signal.SIGTERM)
     _, err = process.communicate(timeout=60.0)
@@ -61,8 +87,8 @@ def test_hung_shutdown_exits_at_the_deadline_with_a_stack_dump() -> None:
     assert "_shutdown_arena" in err
 
 
-def test_clean_shutdown_disarms_the_deadline() -> None:
-    process = _start("clean")
+def test_clean_shutdown_disarms_the_deadline(tmp_path: pathlib.Path) -> None:
+    process = _start("clean", tmp_path)
     process.send_signal(signal.SIGINT)
     out, err = process.communicate(timeout=60.0)
     assert "returned" in out

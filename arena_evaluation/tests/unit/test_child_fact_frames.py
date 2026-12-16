@@ -8,14 +8,14 @@ from polars.testing import assert_frame_equal
 from arena_evaluation.processing.scoped_evaluator import ScopedEvaluator
 from arena_evaluation.storage.registry import FACT_TABLES, FactTable
 from arena_evaluation.storage.schemas import AlignedEpisodeBundle
+from robot_params_factory import make_robot_params
 
 _IDENTITY = {"run_id": "run", "episode_id": 1, "robot_id": "env_0_jackal_0"}
 _NS_PER_S = 1_000_000_000
 
 
 def _evaluator() -> ScopedEvaluator:
-    """The child builders read no evaluator state, so a bare instance serves them."""
-    return ScopedEvaluator.__new__(ScopedEvaluator)
+    return ScopedEvaluator(make_robot_params())
 
 
 def _episode(times_ns: list[int]) -> AlignedEpisodeBundle:

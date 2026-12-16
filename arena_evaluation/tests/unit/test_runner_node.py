@@ -12,14 +12,12 @@ import pytest
 rclpy = pytest.importorskip("rclpy")
 
 from arena_evaluation.benchmark.config import Contestant, Contest, Suite  # noqa: E402
-from arena_evaluation.benchmark.progress_display import BenchmarkProgressDisplay  # noqa: E402
 from arena_evaluation.benchmark.runner import (  # noqa: E402
     ARENA_NODE_FQN,
     BenchmarkRunner,
 )
 from arena_evaluation.benchmark.state import Manifest, RunDir  # noqa: E402
 from arena_evaluation.benchmark.step import Step, StepErrorKind, StepResult  # noqa: E402
-from arena_evaluation_msgs.srv import RecordEpisode  # noqa: E402
 from arena_runtime_msgs.msg import (  # noqa: E402
     EnvRecord,
     EnvRegistry,
@@ -28,9 +26,6 @@ from arena_runtime_msgs.msg import (  # noqa: E402
     LockstepStatus,
     SimState,
 )
-from rcl_interfaces.srv import GetParameters, SetParameters  # noqa: E402
-from arena_runtime_msgs.action import RunEpisode  # noqa: E402
-from arena_runtime_msgs.msg import EpisodeRecord  # noqa: E402
 from arena_runtime_msgs.srv import LifecycleHold, QueueEpisode  # noqa: E402
 from rclpy.executors import SingleThreadedExecutor  # noqa: E402
 
@@ -115,6 +110,9 @@ def _drive(
         try:
             return await body(runner)
         finally:
+            runtime = _runtimes.pop(runner, None)
+            if runtime is not None:
+                runtime.close()
             runner.destroy_node()
 
     return asyncio.run(main())
@@ -130,6 +128,44 @@ def _dead(reason: str, sec: int = 0) -> SimState:
     return msg
 
 
+class _Runtime:
+    """Spins the runner and the nodes of the runtime it talks to, each on its own thread."""
+
+    def __init__(self, runner: BenchmarkRunner) -> None:
+        self.release = threading.Event()
+        self._served: dict[rclpy.node.Node, tuple[SingleThreadedExecutor, threading.Thread]] = {}
+        self._spin(runner)
+
+    def _spin(self, node: rclpy.node.Node) -> None:
+        executor = SingleThreadedExecutor()
+        executor.add_node(node)
+        thread = threading.Thread(target=executor.spin, daemon=True)
+        thread.start()
+        self._served[node] = (executor, thread)
+
+    def serve(self, node: rclpy.node.Node) -> None:
+        self._spin(node)
+
+    def stop(self, node: rclpy.node.Node) -> None:
+        executor, thread = self._served.pop(node)
+        executor.shutdown()
+        thread.join(timeout=5.0)
+
+    def close(self) -> None:
+        self.release.set()
+        for node in list(self._served):
+            self.stop(node)
+
+
+_runtimes: dict[BenchmarkRunner, _Runtime] = {}
+
+
+def _runtime(runner: BenchmarkRunner) -> _Runtime:
+    if runner not in _runtimes:
+        _runtimes[runner] = _Runtime(runner)
+    return _runtimes[runner]
+
+
 class _HoldServer:
     """The runtime's hold service on its own node, leaving the first `unanswered` releases without a timely reply."""
 
@@ -138,16 +174,10 @@ class _HoldServer:
         self.acquired = 0
         self.releases = 0
         self._unanswered = unanswered
+        self._runtime = _runtime(runner)
         self._node = rclpy.create_node("hold_server")
         self._node.create_service(LifecycleHold, "/arena/sim_lifecycle/hold", self._on_hold)
-        self._executors = []
-        for node in (self._node, runner):
-            executor = SingleThreadedExecutor()
-            executor.add_node(node)
-            self._executors.append(executor)
-        self._threads = [threading.Thread(target=executor.spin, daemon=True) for executor in self._executors]
-        for thread in self._threads:
-            thread.start()
+        self._runtime.serve(self._node)
 
     def _on_hold(self, request: LifecycleHold.Request, response: LifecycleHold.Response) -> LifecycleHold.Response:
         key = (request.caller_id, request.reason)
@@ -175,10 +205,7 @@ class _HoldServer:
                 await asyncio.sleep(0.05)
 
     def close(self) -> None:
-        for executor in self._executors:
-            executor.shutdown()
-        for thread in self._threads:
-            thread.join(timeout=5.0)
+        self._runtime.stop(self._node)
         self._node.destroy_node()
 
 
@@ -187,17 +214,37 @@ async def _settle() -> None:
         await asyncio.sleep(0)
 
 
-def _with_env_clients(runner: BenchmarkRunner, env_id: int) -> None:
-    root = f"/arena/env_{env_id}"
-    runner._episode_action_clients[env_id] = runner.create_action_client_wrapper(RunEpisode, f"{root}/lifecycle/run_episode")
-    runner._episode_records[env_id] = {}
-    runner._queue_clients[env_id] = runner.create_client_wrapper(QueueEpisode, f"{root}/config/queue_episode")
-    runner._param_clients[env_id] = runner.create_client_wrapper(SetParameters, f"{root}/set_parameters")
-    runner._param_get_clients[env_id] = runner.create_client_wrapper(GetParameters, f"{root}/get_parameters")
-    runner._recorder_clients[env_id] = runner.create_client_wrapper(RecordEpisode, f"{root}/start_episode")
-    runner._env_subs[env_id] = [runner.create_subscription(EpisodeRecord, f"{root}/state/episode", lambda _msg: None, 10)]
-    runner._tf_namespaces[env_id] = root
-    runner._triggered_episodes[env_id] = set()
+class _EnvServer:
+    """An env's parameter and queue_episode services, the latter never answering."""
+
+    def __init__(self, runner: BenchmarkRunner, env_id: int) -> None:
+        self._runtime = _runtime(runner)
+        self._node = rclpy.create_node(f"env_{env_id}", namespace="/arena", parameter_overrides=[rclpy.Parameter("tf_namespace", value=f"/arena/env_{env_id}")], automatically_declare_parameters_from_overrides=True)
+        self._node.create_service(QueueEpisode, f"/arena/env_{env_id}/config/queue_episode", self._on_queue)
+        self._runtime.serve(self._node)
+
+    def _on_queue(self, request: QueueEpisode.Request, response: QueueEpisode.Response) -> QueueEpisode.Response:
+        self._runtime.release.wait()
+        return response
+
+    def destroy(self) -> None:
+        self._node.destroy_node()
+
+
+async def _with_env_clients(runner: BenchmarkRunner, env_id: int) -> None:
+    server = _EnvServer(runner, env_id)
+    _env_servers.append(server)
+    await runner._setup_env_clients(env_id, f"/arena/env_{env_id}", "jackal")
+
+
+_env_servers: list[_EnvServer] = []
+
+
+@pytest.fixture(autouse=True)
+def _close_env_servers():
+    yield
+    while _env_servers:
+        _env_servers.pop().destroy()
 
 
 def test_env_registry_reveals_new_envs_and_releases_waits_on_vanished_ones(
@@ -228,12 +275,13 @@ def test_sim_state_latches_death_and_ignores_alive_and_stale_reports(
         seen = []
         runner._on_sim_state(SimState(alive=True))
         seen.append((runner._sim_dead.is_set(), runner._sim_dead_reason))
-        runner._runtime_started_at = 100.0
-        runner._on_sim_state(_dead("old crash", sec=50))
+        runner._stamp_runtime_start()
+        started = int(time.time())
+        runner._on_sim_state(_dead("old crash", sec=started - 50))
         seen.append((runner._sim_dead.is_set(), runner._sim_dead_reason))
-        runner._on_sim_state(_dead("", sec=150))
+        runner._on_sim_state(_dead("", sec=started + 50))
         seen.append((runner._sim_dead.is_set(), runner._sim_dead_reason))
-        runner._on_sim_state(_dead("gz segfault", sec=151))
+        runner._on_sim_state(_dead("gz segfault", sec=started + 51))
         seen.append((runner._sim_dead.is_set(), runner._sim_dead_reason))
         return seen
 
@@ -352,7 +400,7 @@ def test_group_queue_aborts_when_the_sim_is_dead_before_the_env_spawns(
     flushed: list[StepResult] = []
 
     async def body(runner: BenchmarkRunner) -> tuple[bool, int, int]:
-        runner._progress = BenchmarkProgressDisplay(title="t", total_steps=1, env_n=1, run_id="run")
+        runner._open_progress(1)
         runner._mark_sim_dead("sim dead: gz exited")
         q: asyncio.Queue[Step] = asyncio.Queue()
         q.put_nowait(_step())
@@ -367,7 +415,7 @@ def test_env_teardown_releases_every_client_and_setup_is_idempotent(
     tmp_path: pathlib.Path,
 ):
     async def body(runner: BenchmarkRunner) -> list[int]:
-        _with_env_clients(runner, 3)
+        await _with_env_clients(runner, 3)
         await runner._setup_env_clients(3, "/arena/env_3", "jackal")
         runner._teardown_env_clients(3)
         runner._teardown_env_clients(3)
@@ -399,7 +447,7 @@ def test_despawning_an_env_the_registry_no_longer_lists_only_tears_down_clients(
     tmp_path: pathlib.Path,
 ):
     async def body(runner: BenchmarkRunner) -> list[int]:
-        _with_env_clients(runner, 3)
+        await _with_env_clients(runner, 3)
         await runner._despawn_env(3)
         await runner.teardown()
         return sorted(runner._queue_clients)
@@ -409,7 +457,7 @@ def test_despawning_an_env_the_registry_no_longer_lists_only_tears_down_clients(
 
 def test_despawn_on_a_dead_sim_only_tears_down_clients(tmp_path: pathlib.Path):
     async def body(runner: BenchmarkRunner) -> list[int]:
-        _with_env_clients(runner, 3)
+        await _with_env_clients(runner, 3)
         runner._on_envs(_registry(3))
         runner._mark_sim_dead("gone")
         await runner._despawn_env(3)
@@ -444,7 +492,7 @@ def test_stage_config_on_an_env_without_clients_fails_the_step(tmp_path: pathlib
 )
 def test_env_vanishing_during_stage_config_fails_the_step(tmp_path: pathlib.Path, reference_type: str | None, config: dict | None, key: str):
     async def body(runner: BenchmarkRunner) -> StepResult:
-        _with_env_clients(runner, 3)
+        await _with_env_clients(runner, 3)
         runner._on_envs(_registry(3))
         task = asyncio.create_task(runner._run_step(_step(reference_type=reference_type, config=config), 3, 0))
         await _settle()
@@ -463,7 +511,7 @@ def test_env_vanishing_during_stage_config_fails_the_step(tmp_path: pathlib.Path
 
 def test_step_without_episodes_is_failed(tmp_path: pathlib.Path):
     async def body(runner: BenchmarkRunner) -> StepResult:
-        _with_env_clients(runner, 3)
+        await _with_env_clients(runner, 3)
         return await runner._run_episodes(_step(episodes=0), 3)
 
     res = _drive(tmp_path, body)
@@ -481,8 +529,8 @@ def test_env_vanishing_before_the_episode_goal_is_accepted_fails_the_step(
     tmp_path: pathlib.Path,
 ):
     async def body(runner: BenchmarkRunner) -> StepResult:
-        _with_env_clients(runner, 3)
-        runner._progress = BenchmarkProgressDisplay(title="t", total_steps=1, env_n=1, run_id="run")
+        await _with_env_clients(runner, 3)
+        runner._open_progress(1)
         runner._on_envs(_registry(3))
         task = asyncio.create_task(runner._run_episodes(_step(episodes=2), 3, slot_index=0))
         await _settle()
@@ -508,8 +556,8 @@ def test_env_vanishing_before_its_recorder_starts_releases_the_recorder_hold(tmp
     async def body(runner: BenchmarkRunner) -> tuple[StepResult, int, set[tuple[str, str]], set[int], bool]:
         server = _HoldServer(runner, unanswered)
         try:
-            _with_env_clients(runner, 3)
-            runner._progress = BenchmarkProgressDisplay(title="t", total_steps=1, env_n=1, run_id="run")
+            await _with_env_clients(runner, 3)
+            runner._open_progress(1)
             runner._on_envs(_registry(3))
             await server.ready(runner)
             task = asyncio.create_task(runner._run_episodes(_step(episodes=2), 3, slot_index=0))
@@ -585,8 +633,7 @@ def test_runtime_exit_marks_the_sim_dead(tmp_path: pathlib.Path):
 def test_noexit_shutdown_leaves_the_runtime_running(tmp_path: pathlib.Path):
     async def body(runner: BenchmarkRunner) -> tuple[bool, bool, object]:
         proc = subprocess.Popen(["sleep", "30"], start_new_session=True)
-        runner._arena_proc = proc
-        runner._arena_watch = asyncio.create_task(runner._watch_arena_proc(proc))
+        runner._watch_arena(proc)
         await _settle()
         await runner._shutdown_arena()
         alive = proc.poll() is None
