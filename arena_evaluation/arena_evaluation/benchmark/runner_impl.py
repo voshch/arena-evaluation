@@ -813,6 +813,15 @@ class _RunnerEnvMixin(_RunnerHost):
                 _log.error(f"fetching the assets of world {world!r} failed, {self._run_dir.log_path} names the missing ones, continuing without them")
         return incomplete
 
+    def _stamp_runtime_start(self) -> None:
+        """Sim deaths stamped before now belong to an earlier runtime."""
+        self._runtime_started_at = time.time()
+
+    def _watch_arena(self, proc: subprocess.Popen[bytes]) -> None:
+        """Adopt `proc` as the runtime process and watch it for an exit."""
+        self._arena_proc = proc
+        self._arena_watch = asyncio.create_task(self._watch_arena_proc(proc), name="arena_proc_watch")
+
     async def _start_arena(self) -> None:
         command = [
             "ros2",
@@ -823,15 +832,16 @@ class _RunnerEnvMixin(_RunnerHost):
         ]
         self._arena_log_file = self._run_dir.log_path.open("a")
         self._runtime_up.clear()
-        self._runtime_started_at = time.time()
-        self._arena_proc = subprocess.Popen(
-            command,
-            stdout=self._arena_log_file,
-            stderr=subprocess.STDOUT,
-            start_new_session=True,
-            env=self._arena_env(),
+        self._stamp_runtime_start()
+        self._watch_arena(
+            subprocess.Popen(
+                command,
+                stdout=self._arena_log_file,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+                env=self._arena_env(),
+            )
         )
-        self._arena_watch = asyncio.create_task(self._watch_arena_proc(self._arena_proc), name="arena_proc_watch")
         await self._await_alive(
             self._await_hb(
                 self._runtime_up.wait(),
@@ -1497,6 +1507,18 @@ class _RunnerExecMixin(_RunnerExecHost):
                     pass
         return offset
 
+    def _open_progress(self, steps_total: int) -> None:
+        """Open the progress display for a run of `steps_total` steps."""
+        self._progress = BenchmarkProgressDisplay(
+            title=f"Arena Benchmark: {self._suite.name} | {self._contest.name}",
+            total_steps=steps_total,
+            env_n=self._env_n,
+            run_id=self._run_id,
+            sim_now=lambda: self.sim_time.to_seconds(),
+            live_path=self._run_dir.live_path,
+            lane=self._run_dir.lane,
+        )
+
     async def _run_steps(self) -> int:
         pending = self._build_pending()
         results: dict[str, StepResult] = dict(self._run_dir.state.steps)
@@ -1514,15 +1536,7 @@ class _RunnerExecMixin(_RunnerExecHost):
                 *pending,
             )
         }
-        self._progress = BenchmarkProgressDisplay(
-            title=f"Arena Benchmark: {self._suite.name} | {self._contest.name}",
-            total_steps=steps_total,
-            env_n=self._env_n,
-            run_id=self._run_id,
-            sim_now=lambda: self.sim_time.to_seconds(),
-            live_path=self._run_dir.live_path,
-            lane=self._run_dir.lane,
-        )
+        self._open_progress(steps_total)
         owned: set[str] = set()
 
         def _write_state() -> None:

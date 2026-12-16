@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import argparse
 import pathlib
+import signal
+import subprocess
 import sys
-import types
+import time
 
 import pytest
 
@@ -148,85 +150,57 @@ def test_cmd_status_no_run_id_resolves_latest(tmp_path: pathlib.Path, capsys):
     assert rc == 0
 
 
-def _install_watch_stubs(monkeypatch) -> types.SimpleNamespace:
-    """Stub rclpy / arena_evaluation_msgs / arena_rclpy_mixins so the --watch
-    branch runs without a ROS graph. run_main() drives one state message."""
-    state = types.SimpleNamespace(msgs=[])
-
-    qos_mod = types.SimpleNamespace(
-        QoSProfile=lambda **kw: kw,
-        DurabilityPolicy=types.SimpleNamespace(TRANSIENT_LOCAL="transient"),
-        ReliabilityPolicy=types.SimpleNamespace(RELIABLE="reliable"),
-    )
-    rclpy_stub = types.SimpleNamespace(qos=qos_mod)
-
-    msg_mod = types.ModuleType("arena_evaluation_msgs.msg")
-    msg_mod.BenchmarkState = type("BenchmarkState", (), {})
-
-    mixin_mod = types.ModuleType("arena_rclpy_mixins")
-
-    class FakeNode:
-        def __init__(self, name: str):
-            self.name = name
-            self.subscriptions = []
-
-        def create_subscription(self, msg_type, topic, cb, qos):  # noqa: ARG001
-            self.subscriptions.append((topic, qos))
-
-    mixin_mod.ArenaMixinNode = FakeNode
-
-    def run_main(node_cls):
-        # _WatchNode.__init__ takes no args; it passes the name to the base.
-        node = node_cls()
-        msg = msg_mod.BenchmarkState()
-        msg.run_id = "r1"
-        msg.suite = "suite_x"
-        msg.contest = "contest_y"
-        msg.simulator = "gazebo"
-        msg.physics = "mujoco"
-        msg.env_n = 2
-        msg.headless = True
-        msg.steps_total = 4
-        msg.steps_done = 2
-        msg.steps_partial = 0
-        msg.steps_failed = 0
-        msg.steps_skipped = 0
-        msg.steps_in_flight = 1
-        msg.active_keys = ["p/s1"]
-        node._on_state(msg)
-        state.msgs.append(msg)
-
-    mixin_mod.run_main = run_main
-
-    monkeypatch.setitem(sys.modules, "rclpy", rclpy_stub)
-    monkeypatch.setitem(sys.modules, "arena_evaluation_msgs.msg", msg_mod)
-    monkeypatch.setitem(sys.modules, "arena_rclpy_mixins", mixin_mod)
-    return state
+_WATCH_SCRIPT = "import argparse, sys\nfrom arena_evaluation.benchmark import cli\nargs = argparse.Namespace(data_root=sys.argv[1], run_id=None, watch=True)\nsys.exit(cli._cmd_status(args))\n"
 
 
-def test_cmd_status_watch_stubbed(tmp_path: pathlib.Path, capsys, monkeypatch):
-    _install_watch_stubs(monkeypatch)
-    rc = cli_mod._cmd_status(_args(data_root=str(tmp_path), run_id=None, watch=True))
-    out = capsys.readouterr().out
-    assert rc == 0
-    assert "run: r1" in out
-    assert "suite/contest: suite_x/contest_y" in out
-    assert "simulator: gazebo    physics: mujoco" in out
-    assert "steps: 4" in out
-    assert "p/s1" in out  # active_keys rendered
+def _watch(tmp_path: pathlib.Path, *, publish: bool) -> subprocess.CompletedProcess[str]:
+    import rclpy
+    from arena_evaluation_msgs.msg import BenchmarkState
+    from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+
+    node = rclpy.create_node("benchmark_state_publisher")
+    try:
+        if publish:
+            qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE)
+            publisher = node.create_publisher(BenchmarkState, "/arena/benchmark/state", qos)
+            publisher.publish(
+                BenchmarkState(
+                    run_id="r1",
+                    suite="suite_x",
+                    contest="contest_y",
+                    simulator="gazebo",
+                    physics="mujoco",
+                    env_n=2,
+                    headless=True,
+                    steps_total=4,
+                    steps_done=2,
+                    steps_in_flight=1,
+                    active_keys=["p/s1"],
+                )
+            )
+        proc = subprocess.Popen([sys.executable, "-c", _WATCH_SCRIPT, str(tmp_path)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        time.sleep(8.0 if publish else 4.0)
+        proc.send_signal(signal.SIGINT)
+        out, err = proc.communicate(timeout=60)
+        return subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
+    finally:
+        node.destroy_node()
 
 
-def test_cmd_status_watch_keyboard_interrupt(tmp_path: pathlib.Path, capsys, monkeypatch):
-    state = _install_watch_stubs(monkeypatch)
+def test_cmd_status_watch_prints_the_published_state(tmp_path: pathlib.Path):
+    done = _watch(tmp_path, publish=True)
+    assert done.returncode == 0, done.stderr
+    assert "run: r1" in done.stdout
+    assert "suite/contest: suite_x/contest_y" in done.stdout
+    assert "simulator: gazebo    physics: mujoco" in done.stdout
+    assert "steps: 4" in done.stdout
+    assert "p/s1" in done.stdout
 
-    def run_main_kb(node_cls):  # noqa: ARG001
-        raise KeyboardInterrupt
 
-    monkeypatch.setattr(sys.modules["arena_rclpy_mixins"], "run_main", run_main_kb)
-    assert state is not None
-    rc = cli_mod._cmd_status(_args(data_root=str(tmp_path), run_id=None, watch=True))
-    assert rc == 0
-    assert capsys.readouterr().out == ""
+def test_cmd_status_watch_keyboard_interrupt(tmp_path: pathlib.Path):
+    done = _watch(tmp_path, publish=False)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout == ""
 
 
 # _cmd_tail
