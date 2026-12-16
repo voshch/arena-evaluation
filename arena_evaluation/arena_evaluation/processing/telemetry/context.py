@@ -20,7 +20,7 @@ from arena_evaluation.processing.telemetry.messages import (
 from arena_evaluation.processing.telemetry.writer import TableSink
 
 if TYPE_CHECKING:
-    from arena_runtime_msgs.msg import SemanticSnapshot
+    from arena_runtime_msgs.msg import SemanticSnapshot, TaskPhase
     from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped
     from nav_msgs.msg import OccupancyGrid, Path
     from std_msgs.msg import String as RosString
@@ -234,7 +234,57 @@ def record_characterization_phase(sink: TableSink, envelope: Envelope[RosString]
     )
 
 
+class TaskPhaseRecorder:
+    """Writes each robot's active phase, goal and ref as `robot_ref` rows, a message that only changes the phase's objects adding none."""
+
+    def __init__(self, sink: TableSink) -> None:
+        self._sink = sink
+        self._last: dict[RobotRef, tuple[object, ...]] = {}
+
+    def record(self, envelope: Envelope[TaskPhase]) -> None:
+        if envelope.ref is None:
+            raise ValueError("TaskPhaseRecorder requires an envelope with a RobotRef")
+        phase = envelope.body
+        position, orientation = phase.goal.position, phase.goal.orientation
+        goal = (position.x, position.y, yaw_from_orientation(orientation)) if phase.has_goal else (None, None, None)
+        key = (phase.episode, phase.phase, *goal)
+        if phase.phase >= 0 and self._last.get(envelope.ref) == key:
+            return
+        self._last[envelope.ref] = key
+        self._sink.append(
+            "robot_ref",
+            robot_row(
+                envelope,
+                episode=int(phase.episode),
+                phase=int(phase.phase),
+                kind=str(phase.kind),
+                goal_x=goal[0],
+                goal_y=goal[1],
+                goal_yaw=goal[2],
+                ref_json=str(phase.ref) or "null",
+                task_json=json.dumps(_driver_hints(phase)),
+            ),
+        )
+
+
+def _driver_hints(phase: TaskPhase) -> dict[str, object] | None:
+    """The `task` object a `<robot_ns>/ref` message carried for this phase."""
+    if phase.phase < 0:
+        return None
+    yaw_tolerance = None if math.isnan(phase.yaw_tolerance) else float(phase.yaw_tolerance)
+    if phase.kind == "goto_pose" and phase.target:
+        return {"follow": str(phase.target), "yaw_tolerance": yaw_tolerance}
+    if phase.kind in ("goto_pose", "hold"):
+        return {"yaw_tolerance": yaw_tolerance}
+    if phase.kind == "reach_pose":
+        return {"named": str(phase.target) or None, "instance": str(phase.instance)}
+    if phase.kind == "play_gesture":
+        return {"gesture": str(phase.target) or None, "instance": str(phase.instance)}
+    return {}
+
+
 def record_robot_ref(sink: TableSink, envelope: Envelope[RosString]) -> None:
+    """One `<robot_ns>/ref` message, the JSON topic of recordings made before `<robot_ns>/task_phase`."""
     payload = _json_object(str(envelope.body.data), "ref")
     if payload is None:
         return
