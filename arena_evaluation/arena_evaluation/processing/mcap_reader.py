@@ -331,6 +331,7 @@ _ROUTES: tuple[tuple[Predicate, Handler], ...] = (
     (_topic("/characterization_phase"), _sink(context.record_characterization_phase)),
     (_topic("/characterization_schedule"), _recorder("_schedules")),
     (_topic("/hearing/search_state"), _sink(context.record_hearing_search_state)),
+    (_topic("/task_phase"), _recorder("_phases")),
     (_topic("/ref"), _sink(context.record_robot_ref)),
     (_is_script_status_topic, _sink(context.record_script_status)),
     (_topic("/state/episode"), _episode),
@@ -363,6 +364,7 @@ class _Ingest:
         self._scans = sensors.ScanRecorder(sink)
         self._plans = context.PlanRecorder(sink)
         self._fleet = context.FleetRecorder(sink)
+        self._phases = context.TaskPhaseRecorder(sink)
         self._schedules = context.ScheduleRecorder()
 
     def accepts(self, topic: str, schema: Schema) -> bool:
