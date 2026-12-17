@@ -9,7 +9,7 @@ import pytest
 rosbag2_py = pytest.importorskip("rosbag2_py")
 pytest.importorskip("trackers")
 
-from arena_people_msgs.msg import Pedestrian, Pedestrians
+from arena_people_msgs.msg import PedestrianFrame
 from geometry_msgs.msg import TransformStamped
 from rclpy.serialization import serialize_message
 from tf2_msgs.msg import TFMessage
@@ -23,19 +23,21 @@ ROBOT_NS = "arena/env_0/arena_env_node/jackal"
 SEC = 1_000_000_000
 
 
-def _pedestrians(stamp: float, people: list[tuple[int, float, float]]) -> Pedestrians:
-    msg = Pedestrians()
+def _pedestrians(stamp: float, people: list[tuple[int, float, float]]) -> PedestrianFrame:
+    msg = PedestrianFrame()
     msg.header.frame_id = "map"
     msg.header.stamp.sec = int(stamp)
     msg.header.stamp.nanosec = int(round((stamp - int(stamp)) * SEC))
-    for pid, x, vx in people:
-        pedestrian = Pedestrian()
-        pedestrian.id = pid
-        pedestrian.pose.position.x = x
-        pedestrian.pose.orientation.w = 1.0
-        pedestrian.twist.linear.x = vx
-        pedestrian.radius = 0.25
-        msg.pedestrians.append(pedestrian)
+    position = []
+    linear = []
+    for _, x, vx in people:
+        position.extend([x, 0.0, 0.0])
+        linear.extend([vx, 0.0, 0.0])
+    msg.id = [pid for pid, _, _ in people]
+    msg.position = position
+    msg.linear = linear
+    msg.radius = [0.25] * len(people)
+    msg.agent_type = [""] * len(people)
     return msg
 
 
@@ -52,7 +54,7 @@ def _record(path: pathlib.Path) -> pathlib.Path:
     """2 s of one person walking at 1 m/s, an estimate 5 cm off with the same id, and a phantom."""
     writer = rosbag2_py.SequentialWriter()
     writer.open(rosbag2_py.StorageOptions(uri=str(path), storage_id="mcap"), rosbag2_py.ConverterOptions("cdr", "cdr"))
-    for name, type_name in (("tf", "tf2_msgs/msg/TFMessage"), ("arena/env_0/arena_peds", "arena_people_msgs/msg/Pedestrians"), (f"{ROBOT_NS}/perceived_peds", "arena_people_msgs/msg/Pedestrians")):
+    for name, type_name in (("tf", "tf2_msgs/msg/TFMessage"), ("arena/env_0/arena_peds", "arena_people_msgs/msg/PedestrianFrame"), (f"{ROBOT_NS}/perceived_peds", "arena_people_msgs/msg/PedestrianFrame")):
         writer.create_topic(rosbag2_py.TopicMetadata(id=0, name=name, type=type_name, serialization_format="cdr"))
     for k in range(21):
         t = 1.0 + 0.1 * k

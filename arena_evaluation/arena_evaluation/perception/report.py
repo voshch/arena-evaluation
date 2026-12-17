@@ -1,4 +1,4 @@
-"""Perception report of a benchmark: metrics per contestant, written as perception.json and perception.md."""
+"""Perception report of a benchmark: metrics per stage and contestant, written as perception.json and perception.md."""
 
 from __future__ import annotations
 
@@ -35,8 +35,8 @@ def run(benchmark_dir: pathlib.Path, output_dir: pathlib.Path | None = None, vid
     """Evaluate every recorded episode that has perceived_peds and write the report; returns the metrics."""
     output_dir = output_dir or benchmark_dir / "analysis" / "perception"
     output_dir.mkdir(parents=True, exist_ok=True)
-    frames_by_contestant: dict[str, list[Frame]] = {}
-    episodes_by_contestant: dict[str, int] = {}
+    frames_by_run: dict[tuple[str, str], list[Frame]] = {}  # (stage, contestant) -> frames
+    episodes_by_run: dict[tuple[str, str], int] = {}
     for index, episode_dir in enumerate(latest_episode_dirs(benchmark_dir)):
         mcap = episode_dir / f"{episode_dir.name}.mcap"
         if not mcap.is_file():
@@ -45,20 +45,25 @@ def run(benchmark_dir: pathlib.Path, output_dir: pathlib.Path | None = None, vid
         frames = read_episode(mcap, index)
         if not frames:
             continue
-        contestant = str(meta.get("planner", "unknown"))
-        if videos and contestant not in frames_by_contestant:  # the contestant's first episode
-            write_video(mcap, output_dir / f"{contestant}.mp4", f"{contestant}, {episode_dir.name}")
-        frames_by_contestant.setdefault(contestant, []).extend(frames)
-        episodes_by_contestant[contestant] = episodes_by_contestant.get(contestant, 0) + 1
+        key = (str(meta.get("stage", "all")), str(meta.get("planner", "unknown")))
+        if videos and key not in frames_by_run:  # the first episode of this stage and contestant
+            write_video(mcap, output_dir / f"{key[0]}_{key[1]}.mp4", f"{key[0]}, {key[1]}, {episode_dir.name}")
+        frames_by_run.setdefault(key, []).extend(frames)
+        episodes_by_run[key] = episodes_by_run.get(key, 0) + 1
 
-    results = {}
-    for contestant, frames in sorted(frames_by_contestant.items()):
+    results: dict[str, dict] = {}  # stage -> contestant -> metrics
+    for (stage, contestant), frames in sorted(frames_by_run.items()):
         result = detection_metrics(frames)
-        result["episodes"] = episodes_by_contestant[contestant]
+        result["episodes"] = episodes_by_run[(stage, contestant)]
         result["tracking"] = tracking_metrics(frames)
-        results[contestant] = result
+        results.setdefault(stage, {})[contestant] = result
+    lines = ["# People perception against truth", ""]
+    for stage, by_contestant in results.items():
+        lines.append(f"## {stage}")
+        lines.append("")
+        lines.append(markdown(by_contestant))
     (output_dir / "perception.json").write_text(json.dumps(results, indent=2))
-    (output_dir / "perception.md").write_text(markdown(results))
+    (output_dir / "perception.md").write_text("\n".join(lines))
     print(f"perception report: {output_dir / 'perception.md'}")
     return results
 
@@ -76,9 +81,9 @@ def table_row(label: str, cells: list[str]) -> str:
 
 
 def markdown(results: dict) -> str:
-    """One column per contestant, one row per metric."""
+    """Table of one stage: one column per contestant, one row per metric."""
     names = list(results)
-    lines = ["# People perception against truth", "", table_row("", names), "|---|" + "---|" * len(names)]
+    lines = [table_row("", names), "|---|" + "---|" * len(names)]
     if not results:
         return "\n".join(lines) + "\n"
     rows = list(results.values())
@@ -96,13 +101,14 @@ def markdown(results: dict) -> str:
         lines.append(table_row(name, [number(r["tracking"][name]) for r in rows]))
     lines.append(table_row("ID switches", [str(r["tracking"]["id_switches"]) for r in rows]))
 
-    for distance in rows[0]["by_distance_m"]:  # every contestant has the same bins
-        cells = []
-        for r in rows:
-            in_bin = r["by_distance_m"][distance]
-            cells.append(percent(in_bin["recall"]) + " / " + percent(in_bin["precision"]))
-        lines.append(table_row(f"recall / precision at {distance} m", cells))
-    for group in ("by_occlusion", "by_direction"):
+    for group, label in (("by_distance_m", "at {} m"), ("by_robot_turn", "robot {}")):
+        for name in rows[0][group]:  # every contestant has the same bins
+            cells = []
+            for r in rows:
+                in_bin = r[group][name]
+                cells.append(percent(in_bin["recall"]) + " / " + percent(in_bin["precision"]))
+            lines.append(table_row("recall / precision " + label.format(name), cells))
+    for group in ("by_occlusion", "by_direction", "by_kind", "by_speed"):
         for name in rows[0][group]:
             cells = []
             for r in rows:

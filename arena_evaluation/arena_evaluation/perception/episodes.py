@@ -5,26 +5,60 @@ from __future__ import annotations
 import bisect
 import math
 import pathlib
+from dataclasses import dataclass
 
 import rclpy.duration
 import rclpy.time
 import rosbag2_py
 import tf2_ros
-from arena_people_msgs.msg import Pedestrians
+from arena_people_msgs.msg import PedestrianFrame
 from rclpy.serialization import deserialize_message
 from rosidl_runtime_py.utilities import get_message
 
-from arena_evaluation.perception.metrics import Frame, Person
+from arena_evaluation.perception.metrics import Frame, Person, person_kind
 from arena_evaluation.perception.occlusion import Grid, occlusion
 
 MAX_RANGE = 10.0  # m, people further from the robot are left out of the evaluation
 MAX_TRUTH_GAP = 0.2  # s, an estimate without a truth message this close in time is skipped
+TURN_RATE_WINDOW = 0.2  # s, the robot's turn rate is its heading change over this time
 
 
 MAP_TYPE = "nav_msgs/msg/OccupancyGrid"
 
 
-def stamp_of(msg: Pedestrians) -> float:
+@dataclass(frozen=True)
+class FramePerson:
+    """One row of a PedestrianFrame."""
+
+    id: int
+    x: float
+    y: float
+    vx: float
+    vy: float
+    radius: float
+    agent_type: str
+
+
+def frame_people(frame: PedestrianFrame) -> list[FramePerson]:
+    """The rows of a PedestrianFrame, which keeps every person in parallel arrays."""
+    people = []
+    agent_types = list(frame.agent_type)
+    for i in range(len(frame.id)):
+        people.append(
+            FramePerson(
+                id=int(frame.id[i]),
+                x=float(frame.position[3 * i]),
+                y=float(frame.position[3 * i + 1]),
+                vx=float(frame.linear[3 * i]),
+                vy=float(frame.linear[3 * i + 1]),
+                radius=float(frame.radius[i]),
+                agent_type=agent_types[i],
+            )
+        )
+    return people
+
+
+def stamp_of(msg: PedestrianFrame) -> float:
     return msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
 
 
@@ -83,8 +117,8 @@ def read_episode(mcap: pathlib.Path, episode: int) -> list[Frame]:
     reader.set_filter(rosbag2_py.StorageFilter(topics=wanted))
 
     tf = tf2_ros.Buffer(rclpy.duration.Duration(seconds=3600))
-    perceived: list[tuple[float, Pedestrians]] = []  # (receive time, message)
-    truth: list[Pedestrians] = []
+    perceived: list[tuple[float, PedestrianFrame]] = []  # (receive time, message)
+    truth: list[PedestrianFrame] = []
     grid = None
     while reader.has_next():
         topic, data, receive_ns = reader.read_next()
@@ -110,34 +144,47 @@ def read_episode(mcap: pathlib.Path, episode: int) -> list[Frame]:
         nearest = nearest_index(truth_stamps, stamp)
         if nearest is None or abs(truth_stamps[nearest] - stamp) > MAX_TRUTH_GAP:
             continue
-        try:
-            pose = tf.lookup_transform(msg.header.frame_id, robot_frame, rclpy.time.Time(seconds=stamp))
-        except tf2_ros.TransformException:
+        robot = robot_pose(tf, msg.header.frame_id, robot_frame, stamp)
+        if robot is None:
             continue
-        q = pose.transform.rotation
-        robot = (pose.transform.translation.x, pose.transform.translation.y, math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z)))
-        frames.append(make_frame(episode, stamp, receive_time - stamp, robot, truth[nearest], msg, grid))
+        frame = make_frame(episode, stamp, receive_time - stamp, robot, truth[nearest], msg, grid)
+        before = robot_pose(tf, msg.header.frame_id, robot_frame, stamp - TURN_RATE_WINDOW)
+        if before is not None:
+            turn = math.atan2(math.sin(robot[2] - before[2]), math.cos(robot[2] - before[2]))
+            frame.robot_turn_rate = turn / TURN_RATE_WINDOW
+        frames.append(frame)
     return frames
 
 
-def make_frame(episode: int, stamp: float, latency: float, robot: tuple[float, float, float], truth: Pedestrians, estimate: Pedestrians, grid: Grid | None) -> Frame:
+def robot_pose(tf: tf2_ros.Buffer, map_frame: str, robot_frame: str, stamp: float) -> tuple[float, float, float] | None:
+    """x, y, yaw of the robot in the map at stamp, None when the recording has no pose then."""
+    try:
+        pose = tf.lookup_transform(map_frame, robot_frame, rclpy.time.Time(seconds=stamp))
+    except tf2_ros.TransformException:
+        return None
+    q = pose.transform.rotation
+    yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
+    return pose.transform.translation.x, pose.transform.translation.y, yaw
+
+
+def make_frame(episode: int, stamp: float, latency: float, robot: tuple[float, float, float], truth: PedestrianFrame, estimate: PedestrianFrame, grid: Grid | None) -> Frame:
     """One frame with the people within MAX_RANGE; truth is moved forward to the estimate's stamp with its own velocity."""
     dt = stamp - stamp_of(truth)
     offset = episode * 1_000_000
     people = []  # (x, y, pedestrian) at the estimate's stamp
-    for p in truth.pedestrians:
-        people.append((p.pose.position.x + p.twist.linear.x * dt, p.pose.position.y + p.twist.linear.y * dt, p))
+    for p in frame_people(truth):
+        people.append((p.x + p.vx * dt, p.y + p.vy * dt, p))
     truth_people = []
     for x, y, p in people:
         if math.dist((x, y), robot[:2]) > MAX_RANGE:
             continue
         others = [(ox, oy) for ox, oy, o in people if o is not p]
         hidden = occlusion(robot[:2], (x, y), p.radius or 0.25, others, grid)
-        truth_people.append(Person(offset + p.id, x, y, p.twist.linear.x, p.twist.linear.y, hidden))
+        truth_people.append(Person(offset + p.id, x, y, p.vx, p.vy, hidden, person_kind(p.agent_type)))
     estimates = []
-    for p in estimate.pedestrians:
-        if math.dist((p.pose.position.x, p.pose.position.y), robot[:2]) <= MAX_RANGE:
-            estimates.append(Person(offset + p.id, p.pose.position.x, p.pose.position.y, p.twist.linear.x, p.twist.linear.y))
+    for p in frame_people(estimate):
+        if math.dist((p.x, p.y), robot[:2]) <= MAX_RANGE:
+            estimates.append(Person(offset + p.id, p.x, p.y, p.vx, p.vy))
     return Frame(stamp=stamp, latency=latency, robot=robot, truth=truth_people, estimate=estimates)
 
 

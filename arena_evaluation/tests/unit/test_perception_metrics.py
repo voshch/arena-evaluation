@@ -10,7 +10,7 @@ import pytest
 
 pytest.importorskip("trackers")
 
-from arena_evaluation.perception.metrics import Frame, Person, detection_metrics, match, tracking_metrics
+from arena_evaluation.perception.metrics import Frame, Person, detection_metrics, match, person_kind, tracking_metrics
 from arena_evaluation.perception.occlusion import Grid, occlusion
 from arena_evaluation.perception.report import latest_episode_dirs
 
@@ -91,6 +91,28 @@ def test_a_wall_between_robot_and_person_hides_them():
     assert occlusion((0.5, 0.0), (4.0, 0.0), 0.25, others=[], grid=grid) == 1.0
     assert occlusion((0.5, 0.0), (1.5, 0.0), 0.25, others=[], grid=grid) == 0.0
     assert math.isclose(occlusion((0.5, 0.0), (4.0, 0.0), 0.25, others=[], grid=None), 0.0)
+
+
+def test_the_kind_of_a_person_comes_from_the_humansim_agent_type():
+    assert person_kind("wheelchair_electric") == "wheelchair"
+    assert person_kind("blind_white_cane") == "cane"
+    assert person_kind("elder_rollator") == "walker"
+    assert person_kind("patient_walking_frame") == "walker"
+    assert person_kind("./grouper.yaml") == "on foot"
+
+
+def test_recall_is_split_by_kind_speed_and_robot_turn():
+    wheelchair = Person(1, 2.0, 0.0, 0.0, 0.0, kind="wheelchair")
+    runner = Person(2, 4.0, 1.0, 2.0, 0.0)
+    turning = Frame(stamp=0.0, latency=0.03, robot=ROBOT, truth=[wheelchair, runner], estimate=[Person(7, 4.0, 1.0, 2.0, 0.0)], robot_turn_rate=0.8)
+
+    metrics = detection_metrics([turning])
+
+    assert metrics["by_kind"]["wheelchair"]["recall"] == 0.0
+    assert metrics["by_kind"]["on foot"]["recall"] == 1.0
+    assert metrics["by_speed"]["standing"]["recall"] == 0.0 and metrics["by_speed"]["fast"]["recall"] == 1.0
+    assert metrics["by_robot_turn"]["turning"]["recall"] == 0.5
+    assert metrics["by_robot_turn"]["driving straight"]["people"] == 0
 
 
 def _episode(benchmark_dir: pathlib.Path, name: str, episode_id: int, started: str) -> None:

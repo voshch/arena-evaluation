@@ -1,0 +1,11 @@
+# HMPNav driving on the robot's own estimate, one per detector.
+- name: hmpnav_dr_spaam
+  mobile: drl
+  mobile.planner: hmpnav
+  mobile.peds: perceived
+  mobile.detector: dr_spaam
+- name: hmpnav_rtdetr
+  mobile: drl
+  mobile.planner: hmpnav
+  mobile.peds: perceived
+  mobile.detector: rtdetr

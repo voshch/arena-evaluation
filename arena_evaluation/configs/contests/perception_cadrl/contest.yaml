@@ -1,0 +1,14 @@
+# CADRL driving on the simulator's pedestrians (truth) and on the robot's own estimate, one per detector.
+- name: cadrl_truth
+  mobile: drl
+  mobile.planner: cadrl
+- name: cadrl_dr_spaam
+  mobile: drl
+  mobile.planner: cadrl
+  mobile.peds: perceived
+  mobile.detector: dr_spaam
+- name: cadrl_rtdetr
+  mobile: drl
+  mobile.planner: cadrl
+  mobile.peds: perceived
+  mobile.detector: rtdetr

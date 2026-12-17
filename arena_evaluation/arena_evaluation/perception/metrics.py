@@ -13,6 +13,10 @@ GATE = 0.5  # m, an estimate further than this from a person has not found them
 SIMILARITY_RANGE = 2 * GATE  # m, tracking similarity falls from 1 to 0 over this distance, so 0.5 similarity = GATE
 FRONT_HALF_ANGLE = math.radians(35)  # half the camera's field of view
 DISTANCE_BINS = [(0.0, 2.0), (2.0, 4.0), (4.0, 6.0), (6.0, 10.0)]
+KINDS = ["on foot", "wheelchair", "cane", "walker"]
+FAST = 1.5  # m/s, from here a person counts as fast
+STANDING = 0.2  # m/s, below this a person counts as standing
+TURNING = 0.3  # rad/s, from here the robot counts as turning
 
 
 @dataclass
@@ -23,6 +27,7 @@ class Person:
     vx: float
     vy: float
     occlusion: float = 0.0  # fraction of the person hidden from the robot, truth only
+    kind: str = "on foot"  # one of KINDS, truth only
 
 
 @dataclass
@@ -32,6 +37,7 @@ class Frame:
     robot: tuple[float, float, float]  # x, y, yaw in the map
     truth: list[Person] = field(default_factory=list)
     estimate: list[Person] = field(default_factory=list)
+    robot_turn_rate: float = 0.0  # rad/s
 
 
 @dataclass
@@ -42,6 +48,20 @@ class Row:
     distance: float  # m from the robot
     occlusion: float
     in_front: bool
+    kind: str
+    speed: float  # m/s
+    robot_turning: bool
+
+
+def person_kind(agent_type: str) -> str:
+    """on foot, wheelchair, cane or walker (rollator, walking frame), from the humansim agent type name."""
+    if "wheelchair" in agent_type:
+        return "wheelchair"
+    if "cane" in agent_type:
+        return "cane"
+    if "rollator" in agent_type or "walking_frame" in agent_type:
+        return "walker"
+    return "on foot"
 
 
 def distances(frame: Frame) -> np.ndarray:
@@ -68,7 +88,15 @@ def row(frame: Frame, person: Person, found: bool) -> Row:
     dx, dy = person.x - frame.robot[0], person.y - frame.robot[1]
     bearing = math.atan2(dy, dx) - frame.robot[2]
     bearing = math.atan2(math.sin(bearing), math.cos(bearing))
-    return Row(found=found, distance=math.hypot(dx, dy), occlusion=person.occlusion, in_front=abs(bearing) <= FRONT_HALF_ANGLE)
+    return Row(
+        found=found,
+        distance=math.hypot(dx, dy),
+        occlusion=person.occlusion,
+        in_front=abs(bearing) <= FRONT_HALF_ANGLE,
+        kind=person.kind,
+        speed=math.hypot(person.vx, person.vy),
+        robot_turning=abs(frame.robot_turn_rate) >= TURNING,
+    )
 
 
 def found_ratio(rows: list[Row]) -> float | None:
@@ -88,6 +116,15 @@ def recall(rows: list[Row]) -> dict:
 
 def precision(rows: list[Row]) -> dict:
     return {"estimates": len(rows), "precision": found_ratio(rows)}
+
+
+def recall_and_precision(truth_rows: list[Row], estimate_rows: list[Row]) -> dict:
+    return {
+        "people": len(truth_rows),
+        "recall": found_ratio(truth_rows),
+        "estimates": len(estimate_rows),
+        "precision": found_ratio(estimate_rows),
+    }
 
 
 def detection_metrics(frames: list[Frame]) -> dict:
@@ -111,12 +148,10 @@ def detection_metrics(frames: list[Frame]) -> dict:
     for low, high in DISTANCE_BINS:
         truth_in_bin = [r for r in truth_rows if low <= r.distance < high]
         estimates_in_bin = [r for r in estimate_rows if low <= r.distance < high]
-        by_distance[f"{low:g}-{high:g}"] = {
-            "people": len(truth_in_bin),
-            "recall": found_ratio(truth_in_bin),
-            "estimates": len(estimates_in_bin),
-            "precision": found_ratio(estimates_in_bin),
-        }
+        by_distance[f"{low:g}-{high:g}"] = recall_and_precision(truth_in_bin, estimates_in_bin)
+    by_kind = {}
+    for kind in KINDS:
+        by_kind[kind] = recall([r for r in truth_rows if r.kind == kind])
     latencies = [frame.latency for frame in frames]
     return {
         "frames": len(frames),
@@ -137,6 +172,16 @@ def detection_metrics(frames: list[Frame]) -> dict:
         "by_direction": {
             "front": recall([r for r in truth_rows if r.in_front]),
             "side or rear": recall([r for r in truth_rows if not r.in_front]),
+        },
+        "by_kind": by_kind,
+        "by_speed": {
+            "standing": recall([r for r in truth_rows if r.speed < STANDING]),
+            "normal speed": recall([r for r in truth_rows if STANDING <= r.speed < FAST]),
+            "fast": recall([r for r in truth_rows if r.speed >= FAST]),
+        },
+        "by_robot_turn": {
+            "driving straight": recall_and_precision([r for r in truth_rows if not r.robot_turning], [r for r in estimate_rows if not r.robot_turning]),
+            "turning": recall_and_precision([r for r in truth_rows if r.robot_turning], [r for r in estimate_rows if r.robot_turning]),
         },
     }
 
