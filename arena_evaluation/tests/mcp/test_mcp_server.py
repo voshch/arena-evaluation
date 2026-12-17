@@ -146,7 +146,7 @@ def test_authoring_tools_validate_with_the_runner_parsers(tmp_path):
             ]
         }
     )
-    bad_contest = "[{name: bad, mobile: {driver: nav2, local_planner: nope_planner}}, {name: warp, mobile: {driver: warp_drive}}]"
+    bad_contest = "[{name: bad, mobile: {driver: nav2, controller: nope_planner}}, {name: warp, mobile: {driver: warp_drive}}]"
 
     async def body(client):
         out = {}
@@ -384,7 +384,7 @@ def test_jobs_surface_failures_and_process_control_stays_on_arena_processes(tmp_
         ],
         start_new_session=True,
     )
-    bad_contest = "[{name: bad, mobile: {driver: nav2, local_planner: nope_planner}}]"
+    bad_contest = "[{name: bad, mobile: {driver: nav2, controller: nope_planner}}]"
     inline_suite = {
         "stages": [
             {

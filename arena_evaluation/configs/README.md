@@ -124,9 +124,9 @@ not resumable by name. Quote the literal so the shell passes it as one argument:
 # simplest: name only, robot comes up with the sim's default mobile adapter and planners
 arena evaluation benchmark --suite basic --contest '[{name: default}]'
 arena evaluation benchmark --suite basic \
-  --contest '[{name: dwb, mobile: {driver: nav2, local_planner: dwb, inter_planner: navigate_w_replanning_time}}]'
+  --contest '[{name: dwb, mobile: {driver: nav2, controller: dwb, inter_planner: navigate_w_replanning_time}}]'
 # sweep form works too
-arena evaluation benchmark --suite basic --contest '{mobile: {driver: nav2, local_planner: [teb, dwa]}}'
+arena evaluation benchmark --suite basic --contest '{mobile: {driver: nav2, controller: [teb, dwa]}}'
 ```
 
 The robot model is a stage field, not a contestant field. `robot` (like `world`, `sim` and
@@ -260,7 +260,7 @@ goal, since nav2 beats only while it drives the robot.
 Suite and contest are both built inline by the `arena` CLI
 (`arena_cli/features/planners.py`), so nothing here defines them: bridge planners become
 `{mobile: {driver: drl, planner: <name>}}` contestants, anything else a nav2
-`local_planner`, and the benchmark runs with `--lockstep-verdict`. Extra
+`controller`, and the benchmark runs with `--lockstep-verdict`. Extra
 `key:=value` tokens pass through (`sim:=isaac`, `lockstep.rtf:=5`).
 
 ## Contest files
@@ -276,11 +276,13 @@ accepts a bare scalar value as shorthand for `robot.planner:=<value>`:
 ```yaml
 mobile:
   driver: nav2
-  local_planner: teb
+  controller: teb
   inter_planner: polite
 ```
 
-This produces launch args: `robot.mobile:=nav2 robot.mobile.local_planner:=teb robot.mobile.inter_planner:=polite`
+This produces launch args: `robot.mobile:=nav2 robot.mobile.controller:=teb robot.mobile.inter_planner:=polite`
+
+`local_planner` is the deprecated spelling of `controller` and `global_planner` of the nav2 `planner`. The recorded column stays `local_planner`.
 
 There are two forms: **list** and **sweep**.
 
@@ -293,7 +295,7 @@ become `args` forwarded to `Robot.parse` via the `SpawnRobot` service.
 - name: teb-polite
   mobile:
     driver: nav2
-    local_planner: teb
+    controller: teb
     inter_planner: polite
 - name: dwa-rl
   mobile:
@@ -310,7 +312,7 @@ name: basic
 mobile:
   driver: nav2
   inter_planner: bypass
-  local_planner: [teb, dwa, rosnav]
+  controller: [teb, dwa, rosnav]
 ```
 
 Produces: `basic-teb`, `basic-dwa`, `basic-rosnav`.
@@ -318,8 +320,8 @@ Produces: `basic-teb`, `basic-dwa`, `basic-rosnav`.
 ### Inline Contest (CLI)
 
 ```bash
-arena evaluation benchmark --suite basic --contest '[{name: teb, mobile: {driver: nav2, local_planner: teb}}]'
-arena evaluation benchmark --suite basic --contest '{mobile: {driver: nav2, local_planner: [teb, dwa]}}'
+arena evaluation benchmark --suite basic --contest '[{name: teb, mobile: {driver: nav2, controller: teb}}]'
+arena evaluation benchmark --suite basic --contest '{mobile: {driver: nav2, controller: [teb, dwa]}}'
 ```
 
 The old flat dot-notation format is still accepted in both list and sweep forms:
@@ -327,11 +329,11 @@ The old flat dot-notation format is still accepted in both list and sweep forms:
 ```yaml
 # Old flat list form - still works
 - name: teb
-  mobile.local_planner: teb
+  mobile.controller: teb
   mobile.inter_planner: bypass
 
 # Old flat sweep form - still works
-mobile.local_planner: [teb, dwa]
+mobile.controller: [teb, dwa]
 mobile.inter_planner: bypass
 ```
 
@@ -368,7 +370,7 @@ set both here and in `parts` is an error.
 - name: rpp-capped
   mobile:
     driver: nav2
-    local_planner: regulated_pure_pursuit
+    controller: regulated_pure_pursuit
     velocity_limits:
       linear: '*0.25'
       angular: '*0.375'

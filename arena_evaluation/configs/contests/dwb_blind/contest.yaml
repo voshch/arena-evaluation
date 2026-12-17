@@ -3,5 +3,5 @@ contestants:
 - name: dwb
   mobile:
     driver: nav2
-    local_planner: dwb
+    controller: dwb
     inter_planner: navigate_to_pose_w_replanning_and_recovery

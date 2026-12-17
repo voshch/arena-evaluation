@@ -341,11 +341,17 @@ def build_pending(
     return pending
 
 
+def _mobile_controller(mobile: dict[str, object]) -> str | None:
+    """The nav2 controller of a mobile dict, `local_planner` being its deprecated spelling."""
+    value = mobile.get("controller") or mobile.get("local_planner")
+    return str(value) if value else None
+
+
 def resolve_planner_identity(contestant: Contestant) -> tuple[str, str]:
     """Return (local_planner, inter_planner) for a contestant."""
     mobile = (contestant.args or {}).get("mobile")
-    if isinstance(mobile, dict) and mobile.get("local_planner"):
-        return str(mobile["local_planner"]), str(mobile["inter_planner"]) if mobile.get("inter_planner") else "none"
+    if isinstance(mobile, dict) and _mobile_controller(mobile):
+        return str(_mobile_controller(mobile)), str(mobile["inter_planner"]) if mobile.get("inter_planner") else "none"
     return split_planner_name(contestant.name)
 
 
@@ -398,7 +404,7 @@ def _scripted_problems(contest: Contest, steps: typing.Iterable[Step] = (), pass
 
 
 def _preflight_contest(contest: Contest, steps: typing.Iterable[Step] = (), passthrough: typing.Mapping[str, str] | None = None) -> list[str]:
-    """Refuse scripted contestants and check nav2 contestants reference a local_planner/inter_planner that actually exists."""
+    """Refuse scripted contestants and check nav2 contestants reference a controller/inter_planner that actually exists."""
     scripted = _scripted_problems(contest, steps, passthrough)
     if scripted:
         return scripted
@@ -407,7 +413,7 @@ def _preflight_contest(contest: Contest, steps: typing.Iterable[Step] = (), pass
     except PackageNotFoundError:
         return ["arena_robots is not installed, cannot validate nav2 contestants"]
     checks = (
-        ("local_planner", "controllers", "controller_config.yaml"),
+        ("controller", "controllers", "controller_config.yaml"),
         ("inter_planner", "interplanners", "interplanner_config.yaml"),
     )
     problems: list[str] = []
@@ -416,7 +422,7 @@ def _preflight_contest(contest: Contest, steps: typing.Iterable[Step] = (), pass
         if not isinstance(mobile, dict) or mobile.get("driver") != "nav2":
             continue
         for key, subdir, filename in checks:
-            value = mobile.get(key)
+            value = _mobile_controller(mobile) if key == "controller" else mobile.get(key)
             if not value or (key == "inter_planner" and value == "none"):
                 continue
             path = share / subdir / value / filename

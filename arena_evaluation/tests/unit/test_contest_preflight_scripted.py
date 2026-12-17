@@ -54,3 +54,13 @@ def test_preflight_refuses_a_robot_setup_it_cannot_read() -> None:
     contest = Contest.parse("c", [{"name": "replay", "robot": "absent_setup.yaml"}])
     (problem,) = runner_plan._preflight_contest(contest)
     assert problem.startswith("replay: the adapters of its robot cannot be read")
+
+
+@pytest.mark.parametrize("key", ["controller", "local_planner"])
+def test_preflight_refuses_an_unknown_nav2_controller(key: str) -> None:
+    pytest.importorskip("arena_robots")
+    contest = Contest.parse("c", [{"name": "bad", "mobile": {"driver": "nav2", key: "nope_planner"}}])
+
+    (problem,) = runner_plan._preflight_contest(contest)
+
+    assert problem.startswith("bad: controller 'nope_planner' has no ")

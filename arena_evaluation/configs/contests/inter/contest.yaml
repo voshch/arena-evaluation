@@ -1,4 +1,4 @@
 mobile:
   driver: nav2
-  local_planner: [teb, rosnav, cohan]
+  controller: [teb, rosnav, cohan]
   inter_planner: [polite, aggressive]

@@ -2,4 +2,4 @@ name: basic
 mobile:
   driver: nav2
   inter_planner: bypass
-  local_planner: [teb, dwa, dragon, rosnav, applr, lflh, trail, cohan]
+  controller: [teb, dwa, dragon, rosnav, applr, lflh, trail, cohan]

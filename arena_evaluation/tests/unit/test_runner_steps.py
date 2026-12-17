@@ -84,7 +84,7 @@ def test_launch_args_drop_stage_owned_keys_from_cap_dicts(runner_log: list[str])
         args={
             "robot": {"driver": "other"},
             "task": {"robots": "scenario", "speed": 2, "unset": ""},
-            "mobile": {"driver": "nav2", "local_planner": "dwb"},
+            "mobile": {"driver": "nav2", "controller": "dwb"},
         }
     )
 
@@ -95,7 +95,7 @@ def test_launch_args_drop_stage_owned_keys_from_cap_dicts(runner_log: list[str])
     assert "task.speed:=2" in args
     assert "task.unset:=" not in args
     assert "robot.mobile:=nav2" in args
-    assert "robot.mobile.local_planner:=dwb" in args
+    assert "robot.mobile.controller:=dwb" in args
     assert sum("controlled by stage" in m for m in runner_log) == 2
 
 
@@ -164,6 +164,18 @@ def test_planner_identity_prefers_the_mobile_cap_planners():
         )
     ) == ("dwb", "spline")
     assert resolve_planner_identity(Contestant(name="x", args={"mobile": {"local_planner": "mppi"}})) == ("mppi", "none")
+
+
+def test_planner_identity_reads_the_controller_key():
+    contestant = Contestant(name="x", args={"mobile": {"driver": "nav2", "controller": "mppi", "inter_planner": "spline"}})
+
+    assert resolve_planner_identity(contestant) == ("mppi", "spline")
+
+
+def test_planner_identity_prefers_controller_over_local_planner():
+    contestant = Contestant(name="x", args={"mobile": {"controller": "mppi", "local_planner": "dwb"}})
+
+    assert resolve_planner_identity(contestant) == ("mppi", "none")
 
 
 def test_planner_identity_falls_back_to_the_contestant_name():
@@ -256,12 +268,12 @@ def _capped_instance(contest: Contest):
 
 def test_contest_velocity_limits_cap_the_stage_robot_instead_of_a_launch_arg():
     pytest.importorskip("arena_robots")
-    contest = Contest.parse("c", [{"name": "rpp", "mobile": {"driver": "nav2", "local_planner": "regulated_pure_pursuit", "velocity_limits": SCANLOOP_CAP}}])
+    contest = Contest.parse("c", [{"name": "rpp", "mobile": {"driver": "nav2", "controller": "regulated_pure_pursuit", "velocity_limits": SCANLOOP_CAP}}])
 
     args, limits = _capped_instance(contest)
 
     assert "robot:=jackal[mobile.velocity_limits.linear=*0.25,mobile.velocity_limits.angular=*0.375]" in args
-    assert "robot.mobile.local_planner:=regulated_pure_pursuit" in args
+    assert "robot.mobile.controller:=regulated_pure_pursuit" in args
     assert not any(a.startswith("robot.mobile.velocity_limits") for a in args)
     assert (limits.linear.min, limits.linear.max) == (-0.5, 0.5)
     assert (limits.angular.min, limits.angular.max) == (-1.5, 1.5)
@@ -269,16 +281,16 @@ def test_contest_velocity_limits_cap_the_stage_robot_instead_of_a_launch_arg():
 
 def test_flat_and_swept_contest_cap_fields_override_the_robot():
     pytest.importorskip("arena_robots")
-    flat = Contest.parse("c", [{"name": "rpp", "mobile.local_planner": "regulated_pure_pursuit", "mobile.velocity_limits.linear": [-0.25, 0.75]}])
-    swept = Contest.parse("c", {"mobile": {"driver": "nav2", "local_planner": ["dwb", "regulated_pure_pursuit"], "velocity_limits": SCANLOOP_CAP}})
+    flat = Contest.parse("c", [{"name": "rpp", "mobile.controller": "regulated_pure_pursuit", "mobile.velocity_limits.linear": [-0.25, 0.75]}])
+    swept = Contest.parse("c", {"mobile": {"driver": "nav2", "controller": ["dwb", "regulated_pure_pursuit"], "velocity_limits": SCANLOOP_CAP}})
 
     args, limits = _capped_instance(flat)
 
-    assert flat.contestants[0].args == {"mobile.local_planner": "regulated_pure_pursuit"}
-    assert "robot.mobile.local_planner:=regulated_pure_pursuit" in args
+    assert flat.contestants[0].args == {"mobile.controller": "regulated_pure_pursuit"}
+    assert "robot.mobile.controller:=regulated_pure_pursuit" in args
     assert (limits.linear.min, limits.linear.max) == (-0.25, 0.75)
     assert [c.parts for c in swept.contestants] == [{"mobile.velocity_limits.linear": "*0.25", "mobile.velocity_limits.angular": "*0.375"}] * 2
-    assert [c.args["mobile"] for c in swept.contestants] == [{"driver": "nav2", "local_planner": "dwb"}, {"driver": "nav2", "local_planner": "regulated_pure_pursuit"}]
+    assert [c.args["mobile"] for c in swept.contestants] == [{"driver": "nav2", "controller": "dwb"}, {"driver": "nav2", "controller": "regulated_pure_pursuit"}]
 
 
 def test_contest_cap_field_set_twice_is_refused():

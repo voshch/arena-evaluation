@@ -496,7 +496,7 @@ async def evaluation_benchmark(
 async def evaluation_preflight(
     planners: Annotated[
         list[str] | None,
-        pydantic.Field(description="planner names (arena planners ls), bridge planners run under drl or vla, others as nav2 local planners"),
+        pydantic.Field(description="planner names (arena planners ls), bridge planners run under drl or vla, others as nav2 controllers"),
     ] = None,
     all_planners: Annotated[bool, pydantic.Field(description="every initialized planner instead of names")] = False,
     soak: Annotated[

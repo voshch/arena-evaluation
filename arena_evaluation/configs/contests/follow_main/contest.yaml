@@ -9,7 +9,7 @@
     driver: nav2
     inter_planner: follow_point
     params_overlay: follow_dynamic
-    local_planner: mppi
+    controller: mppi
 - name: drlvo
   mobile:
     driver: drl
