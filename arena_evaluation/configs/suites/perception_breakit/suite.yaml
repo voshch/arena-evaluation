@@ -1,0 +1,102 @@
+# People perception break-it: one scripted scene per failure mode plus a crowd-density sweep, for `evaluation perception`.
+# In the scripted stages the robot loops its route until the timeout.
+launch:
+  sim: gazebo
+  headless: true
+stages:
+- name: groups
+  map: airport
+  robot: jackal[top=camera/oakd_rgbd]
+  episodes: 3
+  timeout: 60s
+  tm_robots: scenario
+  tm_obstacles: scenario
+  config:
+    scenario:
+      file: perception_groups
+- name: furniture
+  map: airport
+  robot: jackal[top=camera/oakd_rgbd]
+  episodes: 3
+  timeout: 60s
+  tm_robots: scenario
+  tm_obstacles: scenario
+  config:
+    scenario:
+      file: perception_furniture
+- name: mobility
+  map: airport
+  robot: jackal[top=camera/oakd_rgbd]
+  episodes: 3
+  timeout: 60s
+  tm_robots: scenario
+  tm_obstacles: scenario
+  config:
+    scenario:
+      file: perception_mobility
+- name: fast
+  map: airport
+  robot: jackal[top=camera/oakd_rgbd]
+  episodes: 3
+  timeout: 60s
+  tm_robots: scenario
+  tm_obstacles: scenario
+  config:
+    scenario:
+      file: perception_fast
+- name: turning
+  map: airport
+  robot: jackal[top=camera/oakd_rgbd]
+  episodes: 3
+  timeout: 60s
+  tm_robots: scenario
+  tm_obstacles: scenario
+  config:
+    scenario:
+      file: perception_turning
+- name: corner
+  map: hospital_1_bare
+  robot: jackal[top=camera/oakd_rgbd]
+  episodes: 3
+  timeout: 60s
+  tm_robots: scenario
+  tm_obstacles: scenario
+  config:
+    scenario:
+      file: perception_corner
+- name: density_5
+  map: airport
+  robot: jackal[top=camera/oakd_rgbd]
+  episodes: 3
+  timeout: 90s
+  tm_robots: random
+  tm_obstacles: random
+  config:
+    random:
+      dynamic: {min: 5, max: 5}
+      static: {min: 0, max: 0}
+      interactive: {min: 0, max: 0}
+- name: density_20
+  map: airport
+  robot: jackal[top=camera/oakd_rgbd]
+  episodes: 3
+  timeout: 90s
+  tm_robots: random
+  tm_obstacles: random
+  config:
+    random:
+      dynamic: {min: 20, max: 20}
+      static: {min: 0, max: 0}
+      interactive: {min: 0, max: 0}
+- name: density_40
+  map: airport
+  robot: jackal[top=camera/oakd_rgbd]
+  episodes: 3
+  timeout: 90s
+  tm_robots: random
+  tm_obstacles: random
+  config:
+    random:
+      dynamic: {min: 40, max: 40}
+      static: {min: 0, max: 0}
+      interactive: {min: 0, max: 0}
