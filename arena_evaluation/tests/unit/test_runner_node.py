@@ -18,9 +18,11 @@ from arena_evaluation.benchmark.runner import (  # noqa: E402
 )
 from arena_evaluation.benchmark.state import Manifest, RunDir  # noqa: E402
 from arena_evaluation.benchmark.step import Step, StepErrorKind, StepResult  # noqa: E402
+from arena_evaluation_msgs.srv import RecordEpisode  # noqa: E402
 from arena_runtime_msgs.msg import (  # noqa: E402
     EnvRecord,
     EnvRegistry,
+    EpisodeRecord,
     HoldEntry,
     HoldRegistry,
     LockstepStatus,
@@ -572,6 +574,105 @@ def test_env_vanishing_before_its_recorder_starts_releases_the_recorder_hold(tmp
 
     assert (result.status, result.error_kind) == ("failed", StepErrorKind.ENV_SETUP)
     assert (acquired, holds, held, sim_dead) == (1, set(), set(), False)
+
+
+class _RecorderServer:
+    """An env's recorder service on its own node, answering each call with the next verdict and the last one from then on."""
+
+    def __init__(self, runner: BenchmarkRunner, env_id: int, *verdicts: bool) -> None:
+        self.calls: list[tuple[int, int]] = []
+        self._verdicts = list(verdicts)
+        self._runtime = _runtime(runner)
+        self._node = rclpy.create_node(f"recorder_{env_id}")
+        self._node.create_service(RecordEpisode, f"/arena/env_{env_id}/start_episode", self._on_call)
+        self._runtime.serve(self._node)
+
+    def _on_call(self, request: RecordEpisode.Request, response: RecordEpisode.Response) -> RecordEpisode.Response:
+        self.calls.append((request.command, request.episode_id))
+        response.success = self._verdicts.pop(0) if len(self._verdicts) > 1 else self._verdicts[0]
+        return response
+
+    def close(self) -> None:
+        self._runtime.stop(self._node)
+        self._node.destroy_node()
+
+
+async def _recorder_process(runner: BenchmarkRunner, env_id: int, *, alive: bool) -> asyncio.subprocess.Process:
+    process = await asyncio.create_subprocess_exec("sleep", "120")
+    if not alive:
+        process.kill()
+        await process.wait()
+    runner._recorder_procs[env_id] = process
+    return process
+
+
+_START = RecordEpisode.Request.COMMAND_START
+_STOP = RecordEpisode.Request.COMMAND_STOP
+
+
+@pytest.mark.parametrize(("verdicts", "calls"), [((True,), [(_START, 7)]), ((False, True), [(_START, 7), (_START, 7)])])
+def test_recorder_start_is_repeated_until_a_recorder_that_serves_late_confirms_a_writer(tmp_path: pathlib.Path, verdicts: tuple[bool, ...], calls: list[tuple[int, int]]):
+    async def body(runner: BenchmarkRunner) -> tuple[list[tuple[int, int]], set[int]]:
+        await _with_env_clients(runner, 3)
+        process = await _recorder_process(runner, 3, alive=True)
+        start = asyncio.create_task(runner._start_recorder_and_release(3, 7))
+        await asyncio.sleep(1.5)
+        server = _RecorderServer(runner, 3, *verdicts)
+        try:
+            await asyncio.wait_for(start, 20.0)
+            return server.calls, runner._recorder_started.get(3, set())
+        finally:
+            server.close()
+            process.kill()
+            await process.wait()
+
+    assert _drive(tmp_path, body) == (calls, {7})
+
+
+def test_recorder_start_gives_up_at_once_when_the_recorder_process_is_gone(tmp_path: pathlib.Path):
+    async def body(runner: BenchmarkRunner) -> tuple[float, set[int]]:
+        await _with_env_clients(runner, 3)
+        await _recorder_process(runner, 3, alive=False)
+        began = time.monotonic()
+        await asyncio.wait_for(runner._start_recorder_and_release(3, 7), 30.0)
+        return time.monotonic() - began, runner._recorder_started.get(3, set())
+
+    elapsed, started = _drive(tmp_path, body)
+
+    assert started == set()
+    assert elapsed < 5.0
+
+
+@pytest.mark.parametrize(
+    ("verdict", "started", "alive", "recorded"),
+    [
+        (True, False, True, True),
+        (False, True, True, False),
+        (None, True, True, True),
+        (None, False, True, False),
+        (None, True, False, False),
+    ],
+)
+def test_stop_recording_tells_whether_the_recorder_holds_the_episode(tmp_path: pathlib.Path, verdict: bool | None, started: bool, alive: bool, recorded: bool):
+    async def body(runner: BenchmarkRunner) -> tuple[bool, list[tuple[int, int]]]:
+        await _with_env_clients(runner, 3)
+        process = await _recorder_process(runner, 3, alive=alive)
+        if started:
+            runner._recorder_started[3] = {7}
+        server = None if verdict is None else _RecorderServer(runner, 3, verdict)
+        try:
+            if server is not None:
+                await runner._recorder_clients[3].ensure(timeout_sec=10.0)
+            record = EpisodeRecord(episode_id=7, outcome_state=EpisodeRecord.FAILED, outcome_info="timeout")
+            return await runner._stop_recording(3, 7, record), [] if server is None else server.calls
+        finally:
+            if server is not None:
+                server.close()
+            if alive:
+                process.kill()
+                await process.wait()
+
+    assert _drive(tmp_path, body) == (recorded, [] if verdict is None else [(_STOP, 7)])
 
 
 def _write_after(path: pathlib.Path, lines: list[tuple[float, str, str]]) -> typing.Awaitable[str]:

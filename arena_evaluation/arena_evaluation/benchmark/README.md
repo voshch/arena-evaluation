@@ -73,9 +73,16 @@ Every wait the runner does on the runtime or an env is raced against three signa
 - `/arena/state/sim` reporting `alive: false` (`_SimDied`, latched `arena_runtime_msgs/SimState`),
 - the `arena_runtime.launch.py` subprocess exiting (`_SimDied`, reason `arena_runtime exited rc=N`).
 
-The runner holds the sim from the episode goal until the env's recorder has confirmed its start. The
+The runner holds the sim from the episode goal until the env's recorder has confirmed its start. It
+waits for the recorder's `start_episode` service and repeats the START call until the recorder answers
+with an open writer, for up to 50 wall seconds while the recorder process lives. The
 hold is released however the episode ends, and a release the runtime does not confirm after three tries
 marks the sim dead.
+
+An episode the recorder holds no recording of fails its step with `error_kind` `recorder` and gets no
+`progress.csv` row: the recorder answers the STOP call with `success: false`, or it never confirmed the
+start and does not answer the STOP call, or its process is gone. `--resume` runs such a step again and
+`--strict` exits 3 on it.
 
 Log-growth watching stays only as the fallback around spawn, for "nothing is dead but nothing moves".
 

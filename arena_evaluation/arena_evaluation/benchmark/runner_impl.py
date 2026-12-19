@@ -137,6 +137,8 @@ if typing.TYPE_CHECKING:
         _env_subs: dict[int, list[Subscription]]
         _recorder_clients: dict[int, ClientWrapper]
         _triggered_episodes: dict[int, set[int]]
+        _recorder_procs: dict[int, asyncio.subprocess.Process]
+        _recorder_started: dict[int, set[int]]
         _env_holds: bool
         _sim_dead: asyncio.Event
         _sim_dead_reason: str
@@ -380,6 +382,7 @@ class _RunnerEnvMixin(_RunnerHost):
         self.event_loop.call_soon_threadsafe(lambda eid=env_id, ep=msg.episode_id: self.event_loop.create_task(self._start_recorder_and_release(eid, ep)))
 
     async def _start_recorder_and_release(self, env_id: int, episode_id: int) -> None:
+        """Hold the sim until the env's recorder confirms an open writer for the episode, repeating the call while its process lives."""
         recorder = self._recorder_clients.get(env_id)
         try:
             if recorder is None:
@@ -387,16 +390,37 @@ class _RunnerEnvMixin(_RunnerHost):
             request = RecordEpisode.Request()
             request.command = RecordEpisode.Request.COMMAND_START
             request.episode_id = episode_id
-            timeout_s = min(10.0 * max(1, self._env_n), _SIM_STALL_S - 10.0)
-            response = await asyncio.wait_for(recorder.call_timeout(request, timeout_sec=timeout_s), timeout=timeout_s + 1.0)
-            if response is None:
-                _log.warning(f"[env {env_id}] recorder start_episode({episode_id}) timed out")
-            else:
-                _log.info(f"[env {env_id}] recorder confirmed start of episode {episode_id}")
-        except Exception as exc:
-            _log.warning(f"[env {env_id}] recorder start_episode({episode_id}) failed: {exc}")
+            budget_s = _SIM_STALL_S - 10.0
+            call_s = min(10.0 * max(1, self._env_n), budget_s)
+            deadline = time.monotonic() + budget_s
+            tracked = env_id in self._recorder_procs
+            while not tracked or self._recorder_alive(env_id):
+                response = None
+                try:
+                    if not tracked or await recorder.ensure(timeout_sec=min(call_s, max(deadline - time.monotonic(), 0.1))):
+                        timeout_s = min(call_s, max(deadline - time.monotonic(), 1.0))
+                        response = await asyncio.wait_for(recorder.call_timeout(request, timeout_sec=timeout_s), timeout=timeout_s + 1.0)
+                    if response is None:
+                        _log.warning(f"[env {env_id}] recorder start_episode({episode_id}) timed out")
+                    elif response.success:
+                        self._recorder_started.setdefault(env_id, set()).add(episode_id)
+                        _log.info(f"[env {env_id}] recorder confirmed start of episode {episode_id}")
+                        return
+                    else:
+                        _log.warning(f"[env {env_id}] recorder refused start_episode({episode_id}): {response.message}")
+                except Exception as exc:
+                    _log.warning(f"[env {env_id}] recorder start_episode({episode_id}) failed: {exc}")
+                if not tracked or self._recorder_clients.get(env_id) is not recorder or self._sim_dead.is_set() or time.monotonic() >= deadline:
+                    break
+                await asyncio.sleep(0.5)
+            if tracked:
+                _log.error(f"[env {env_id}] recorder never confirmed the start of episode {episode_id}, the episode runs unrecorded")
         finally:
             await self._release_recorder_hold(env_id)
+
+    def _recorder_alive(self, env_id: int) -> bool:
+        process = self._recorder_procs.get(env_id)
+        return process is not None and process.returncode is None
 
     async def _acquire_recorder_hold(self, env_id: int) -> None:
         if env_id in self._recorder_held or env_id not in self._recorder_clients or not self._hold_client.client.service_is_ready():
@@ -488,6 +512,7 @@ class _RunnerEnvMixin(_RunnerHost):
         for table in (
             self._tf_namespaces,
             self._triggered_episodes,
+            self._recorder_started,
             self._episode_records,
             self._env_visible_events,
         ):
@@ -885,6 +910,7 @@ if typing.TYPE_CHECKING:
         ) -> tuple[int, str] | None: ...
         async def _spend_sim_death(self, reason: str, step_key: str | None) -> tuple[bool, bool]: ...
         async def _start_arena(self) -> None: ...
+        def _recorder_alive(self, env_id: int) -> bool: ...
         def _teardown_env_clients(self, env_id: int) -> None: ...
 
 else:
@@ -920,24 +946,31 @@ class _RunnerExecMixin(_RunnerExecHost):
             sim_start=sim_start,
         )
 
-    async def _stop_recording(self, env_id: int, episode_id: int, rec: EpisodeRecord) -> None:
+    async def _stop_recording(self, env_id: int, episode_id: int, rec: EpisodeRecord) -> bool:
+        """Close the episode's recording, False when the env's recorder holds no recording of it."""
         recorder = self._recorder_clients.get(env_id)
         if recorder is None:
-            return
+            return True
         state_label = _OUTCOME_LABELS.get(rec.outcome_state, str(rec.outcome_state))
         request = RecordEpisode.Request()
         request.command = RecordEpisode.Request.COMMAND_STOP
         request.episode_id = episode_id
         request.outcome_state = rec.outcome_state
         request.outcome_info = rec.outcome_info
+        response = None
         try:
             response = await recorder.call_timeout(request, timeout_sec=5.0)
             if response is None:
                 _log.warning(f"[env {env_id}] recorder stop_episode({episode_id}) timed out")
-            else:
+            elif response.success:
                 _log.info(f"[env {env_id}] recorder stopped episode {episode_id} ({state_label})")
         except Exception as exc:
             _log.warning(f"[env {env_id}] recorder stop_episode({episode_id}) failed: {exc}")
+        if env_id not in self._recorder_procs:
+            return True
+        if response is not None:
+            return response.success
+        return episode_id in self._recorder_started.get(env_id, ()) and self._recorder_alive(env_id)
 
     def _parent_episode_id(self, step: Step, ep_idx: int, episode_id: int) -> int | None:
         if not step.is_reference:
@@ -1116,6 +1149,19 @@ class _RunnerExecMixin(_RunnerExecHost):
                     _log.warning(f"[{ep_idx + 1}/{step.episodes}] {step.key} env={env_id} no EpisodeRecord for episode_id={episode_id}; counted as lost")
                     _fold_window()
                     continue
+                terminal = rec.outcome_state in (
+                    EpisodeRecord.SUCCESS,
+                    EpisodeRecord.FAILED,
+                    EpisodeRecord.SKIPPED,
+                    EpisodeRecord.FATAL,
+                )
+                if terminal and not await self._stop_recording(env_id, episode_id, rec):
+                    _log.error(f"[{ep_idx + 1}/{step.episodes}] {step.key} env={env_id} NOT RECORDED episode_id={episode_id} -- aborting step")
+                    return _result(
+                        "failed",
+                        StepErrorKind.RECORDER,
+                        f"episode {episode_id} was not recorded",
+                    )
                 episodes_run += 1
                 if rec.outcome_state == EpisodeRecord.FAILED:
                     episodes_failed += 1
@@ -1134,13 +1180,6 @@ class _RunnerExecMixin(_RunnerExecHost):
                         ep_ended_wall - ep_started_wall,
                     )
                 )
-                if rec.outcome_state in (
-                    EpisodeRecord.SUCCESS,
-                    EpisodeRecord.FAILED,
-                    EpisodeRecord.SKIPPED,
-                    EpisodeRecord.FATAL,
-                ):
-                    await self._stop_recording(env_id, episode_id, rec)
                 ep_lockstep = _fold_window(rec)
                 self._append_progress(
                     step,
@@ -1355,6 +1394,7 @@ class _RunnerExecMixin(_RunnerExecHost):
                     else:
                         episode_id_offset = self._run_dir.reserve_episode_ids(step.episodes)
                     recorder_proc = await self._start_recorder(step, env_id, env_ns_root, episode_id_offset)
+                    self._recorder_procs[env_id] = recorder_proc
                 self._update_slot(slot_index, env_id, step, 0, "SETTING_UP")
                 _log.info(f"Starting step {step.key} (env={env_id}, {step.episodes} episodes)")
                 sim_death_reason: str | None = None
@@ -1375,6 +1415,7 @@ class _RunnerExecMixin(_RunnerExecHost):
                 except Exception as exc:
                     step_result = self._failed_result(step, env_id, StepErrorKind.INTERNAL, repr(exc))
                 finally:
+                    self._recorder_procs.pop(env_id, None)
                     await self._stop_recorder(recorder_proc)
                 if step_result.status != "failed" or step_result.error_kind not in _SYSTEMIC:
                     if flush_cb(step_result):

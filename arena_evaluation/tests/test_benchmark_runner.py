@@ -982,6 +982,27 @@ def test_build_pending_sim_stalled_failure_retried_without_flag(tmp_path: pathli
     assert [s.key for s in steps] == ["pa/s1"]
 
 
+def test_build_pending_unrecorded_episode_failure_retried_without_flag(tmp_path: pathlib.Path):
+    suite = _make_suite("s1")
+    contest = _make_contest("pa")
+    state_steps = {
+        "pa/s1": StepResult(
+            "pa/s1",
+            "failed",
+            None,
+            0.0,
+            1.0,
+            StepErrorKind.RECORDER,
+            "episode 2 was not recorded",
+        ),
+        "pa_unobstructed_robot/s1": StepResult("pa_unobstructed_robot/s1", "ok", None, 0.0, 1.0, None, None),
+        "unhindered_peds/s1": StepResult("unhindered_peds/s1", "ok", None, 0.0, 1.0, None, None),
+    }
+    run_dir = _fake_run_dir(state_steps)
+    steps = build_pending(suite, contest, 1.0, run_dir, retry_failed=False, record_root=tmp_path)
+    assert [s.key for s in steps] == ["pa/s1"]
+
+
 def test_build_pending_failed_with_retry_included(tmp_path: pathlib.Path):
     suite = _make_suite("s1")
     contest = _make_contest("pa")

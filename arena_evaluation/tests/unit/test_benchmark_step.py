@@ -64,6 +64,7 @@ def test_step_error_kind_members_and_values():
         "episode_timeout",
         "sim_dead",
         "cancelled",
+        "recorder",
         "internal",
     }
 

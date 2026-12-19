@@ -41,6 +41,7 @@ class StepErrorKind(enum.StrEnum):
     EPISODE_TIMEOUT = "episode_timeout"
     SIM_DEAD = "sim_dead"
     CANCELLED = "cancelled"
+    RECORDER = "recorder"
     INTERNAL = "internal"
 
 

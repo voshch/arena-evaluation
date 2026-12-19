@@ -254,6 +254,8 @@ class BenchmarkRunner(runner_impl._RunnerEnvMixin, runner_impl._RunnerExecMixin,
         self._env_subs: dict[int, list] = {}
         self._recorder_clients: dict[int, ClientWrapper] = {}
         self._triggered_episodes: dict[int, set[int]] = {}
+        self._recorder_procs: dict[int, asyncio.subprocess.Process] = {}
+        self._recorder_started: dict[int, set[int]] = {}
         self._env_holds = False
         self._sim_dead = asyncio.Event()
         self._sim_dead_reason = ""

@@ -374,6 +374,7 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
         self.is_shutting_down = False
         self.episodes_recorded = 0
         self._seen_episodes = set()
+        self._opened_episodes: set[int] = set()
         self._runner_driven = False
         self._record_history: dict[int, dict[int, EpisodeRecord]] = {}
         self._written_records: set[tuple[int, int]] = set()
@@ -492,7 +493,13 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
 
         self._write_episode_metadata(global_episode_id)
 
+        self._open_episode_writer(episode_id)
+
+    def _open_episode_writer(self, episode_id: int) -> None:
+        """Open the writer of the current episode directory and note the episode as recorded once it is open."""
         self._open_writer()
+        if self.writer is not None:
+            self._opened_episodes.add(episode_id)
 
     def _setup_subscriptions(self):
         env_namespace = self.get_namespace().strip("/")
@@ -728,11 +735,14 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
             self._ingest_record(history[state], replay_before_ns=_running_ns(history))
         return True
 
-    def _stop_episode(self, episode_id: int, outcome_state: int = 0, outcome_info: str = "") -> None:
-        """Close the current episode writer and record its outcome."""
+    def _stop_episode(self, episode_id: int, outcome_state: int = 0, outcome_info: str = "") -> bool:
+        """Close the current episode writer and record its outcome, False when the episode never had a writer."""
+        recorded = episode_id in self._opened_episodes
+        if not recorded:
+            self._log_error(f"NOT RECORDED episode_id={episode_id}: no writer was opened for it (current is {self.current_sim_episode_id})")
         if self.current_sim_episode_id != episode_id:
             self._log_info(f"stop_episode ignored for episode_id={episode_id} (current is {self.current_sim_episode_id})")
-            return
+            return recorded
         if self.current_metadata is not None and self.current_metadata_path is not None:
             try:
                 self.current_metadata.outcome_state = outcome_state
@@ -742,6 +752,7 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
                 self._log_error(f"Failed to write outcome metadata: {e}")
         self._close_current_writer()
         self._pre_episode_buffer.clear()
+        return recorded
 
     def _start_episode_service_callback(self, request: RecordEpisode.Request, response: RecordEpisode.Response) -> RecordEpisode.Response:
         """Authoritative episode lifecycle: START opens the writer, STOP closes it."""
@@ -750,18 +761,18 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
         if command == request.COMMAND_START:  # pyright: ignore[reportAttributeAccessIssue]
             self._runner_driven = True
             self._log_info(f"start_episode service called: episode_id={episode_id}")
-            self._begin_episode(episode_id, source="runner")
-            response.success = True
-            response.message = f"recording episode {self.current_episode_id}"
+            if not self._begin_episode(episode_id, source="runner") and episode_id == self.current_sim_episode_id and episode_id not in self._opened_episodes:
+                self._open_episode_writer(episode_id)
+            response.success = episode_id in self._opened_episodes
+            response.message = f"recording episode {self.current_episode_id}" if response.success else f"no writer for episode {episode_id}, {self.log_file_path} names the cause"
         elif command == request.COMMAND_STOP:  # pyright: ignore[reportAttributeAccessIssue]
             self._log_info(f"stop_episode service called: episode_id={episode_id} outcome={request.outcome_state}")
-            self._stop_episode(
+            response.success = self._stop_episode(
                 episode_id,
                 outcome_state=int(request.outcome_state),
                 outcome_info=str(request.outcome_info),
             )
-            response.success = True
-            response.message = "stopped"
+            response.message = "stopped" if response.success else f"episode {episode_id} was not recorded"
         else:
             response.success = False
             response.message = f"unknown command {command}"
