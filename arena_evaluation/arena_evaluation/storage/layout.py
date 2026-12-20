@@ -13,6 +13,7 @@ import yaml
 
 from arena_evaluation.processing.metrics.registry import load_metric_definitions
 from arena_evaluation.storage.atomic import atomic_write_text
+from arena_evaluation.storage.attempts import counted_episodes
 from arena_evaluation.storage.exceptions import StaleBenchmarkError
 from arena_evaluation.storage.registry.dimensions import DIMENSION_TABLES
 from arena_evaluation.storage.registry.facts import FACT_TABLES
@@ -113,14 +114,6 @@ def episode_is_complete(metrics_dir: pathlib.Path) -> bool:
     return _is_current_stamp(payload)
 
 
-def _episode_directories(benchmark_dir: pathlib.Path) -> tuple[pathlib.Path, ...]:
-    """The ``episodes/episode_*`` folders of a benchmark, sorted."""
-    episodes = benchmark_dir / "episodes"
-    if not episodes.is_dir():
-        return ()
-    return tuple(sorted(path for path in episodes.glob("episode_*") if path.is_dir()))
-
-
 def _episode_fact_files(
     episodes: tuple[pathlib.Path, ...],
 ) -> tuple[pathlib.Path, ...]:
@@ -148,7 +141,7 @@ def check_benchmark_layout(benchmark_dir: pathlib.Path) -> None:
     legacy = tuple(root / name for name in _LEGACY_BENCHMARK_FILES if (root / name).is_file())
     if legacy:
         raise _stale(root, f"{legacy[0].name} predates the native layout")
-    facts = _episode_fact_files(_episode_directories(root))
+    facts = _episode_fact_files(counted_episodes(root))
     incomplete = tuple(path for path in facts if not episode_is_complete(path.parent))
     if incomplete:
         raise _stale(root, f"{incomplete[0]} has no complete episode stamp")
@@ -186,5 +179,5 @@ def retire_legacy_outputs(benchmark_dir: pathlib.Path) -> tuple[pathlib.Path, ..
     sources = [root / name for name in _LEGACY_BENCHMARK_FILES if (root / name).is_file()]
     if _benchmark_stamp_is_stale(root):
         sources.append(root / _BENCHMARK_STAMP_FILE)
-    sources.extend(path for path in _episode_fact_files(_episode_directories(root)) if not episode_is_complete(path.parent))
+    sources.extend(path for path in _episode_fact_files(counted_episodes(root)) if not episode_is_complete(path.parent))
     return tuple(_move_to_legacy(root, source) for source in sources)

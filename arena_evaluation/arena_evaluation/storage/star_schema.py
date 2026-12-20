@@ -9,6 +9,7 @@ from typing import Final
 import polars as pl
 
 from arena_evaluation.storage.atomic import staged_temp_path
+from arena_evaluation.storage.attempts import counted_episodes, superseded_episodes
 from arena_evaluation.storage.registry.dimensions import DIMENSION_TABLES
 from arena_evaluation.storage.registry.facts import FACT_TABLES
 from arena_evaluation.storage.registry.series import SERIES_TABLES
@@ -63,11 +64,8 @@ def write_benchmark_dimensions(dimensions: Mapping[str, pl.DataFrame], benchmark
 
 
 def episode_directories(benchmark_dir: pathlib.Path) -> tuple[pathlib.Path, ...]:
-    """Return sorted episode directories under ``benchmark_dir / 'episodes'``."""
-    episodes_root = benchmark_dir / "episodes"
-    if not episodes_root.is_dir():
-        return ()
-    return tuple(sorted(path for path in episodes_root.iterdir() if path.is_dir()))
+    """Sorted episode directories of the benchmark without a step's earlier attempts."""
+    return counted_episodes(benchmark_dir)
 
 
 def episode_directory_id(episode_dir: pathlib.Path) -> int | None:
@@ -96,7 +94,12 @@ def has_fact_tables(benchmark_dir: pathlib.Path) -> bool:
 
 def scan_dimensions(benchmark_dir: pathlib.Path) -> dict[str, pl.LazyFrame]:
     """Lazily scan every declared dimension table under ``benchmark_dir``."""
-    return {name: table.scan(benchmark_dir) if (benchmark_dir / table.relative_path()).is_file() else pl.LazyFrame(schema=table.polars_schema()) for name, table in DIMENSION_TABLES.items()}
+    superseded = [number for path in superseded_episodes(benchmark_dir) if (number := episode_directory_id(path)) is not None]
+    frames: dict[str, pl.LazyFrame] = {}
+    for name, table in DIMENSION_TABLES.items():
+        frame = table.scan(benchmark_dir) if (benchmark_dir / table.relative_path()).is_file() else pl.LazyFrame(schema=table.polars_schema())
+        frames[name] = frame.filter(~pl.col("episode_id").is_in(superseded)) if superseded and "episode_id" in table.polars_schema() else frame
+    return frames
 
 
 def scan_fact_views(benchmark_dir: pathlib.Path) -> dict[str, pl.LazyFrame]:

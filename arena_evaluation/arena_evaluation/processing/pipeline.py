@@ -42,6 +42,7 @@ from arena_evaluation.processing.scoped_evaluator import (
     write_series_tables,
 )
 from arena_evaluation.processing.world_geometry import benchmark_world_geometry
+from arena_evaluation.storage.attempts import superseded_episodes, unrecorded_steps
 from arena_evaluation.storage.contracts import enforce_benchmark_contract
 from arena_evaluation.storage.exceptions import MetricInputError
 from arena_evaluation.storage.folder_manager import FolderManager
@@ -1256,6 +1257,10 @@ class ProcessingPipeline:
             check_benchmark_layout(benchmark_dir)
 
         episodes = self.folder_manager.discover_episodes(benchmark_id)
+        if superseded := superseded_episodes(benchmark_dir):
+            print(f"Left out {len(superseded)} episode folders recorded before the attempt of their step that counts: {', '.join(path.name for path in superseded)}")
+        if unrecorded := unrecorded_steps(benchmark_dir):
+            print(f"Missing {len(unrecorded)} steps without a recorded episode: {', '.join(unrecorded)}")
 
         if not episodes:
             print(f"No episodes found for benchmark '{benchmark_id}'")

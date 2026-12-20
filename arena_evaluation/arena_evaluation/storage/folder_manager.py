@@ -6,6 +6,7 @@ from collections.abc import Callable, Mapping
 
 from ament_index_python.packages import get_package_share_directory
 
+from .attempts import counted_episodes
 from .data_root import benchmarks_root
 from .manifest import MetadataWriter
 from .schemas import EpisodeDescriptor
@@ -47,13 +48,9 @@ class FolderManager:
         return self._safe_resolve(self.episodes_dir(benchmark_id) / f"episode_{episode_id:03d}")
 
     def discover_episodes(self, benchmark_id: str) -> list[EpisodeDescriptor]:
-        """Discover valid episode directories and their metadata."""
-        eps_dir = self.episodes_dir(benchmark_id)
-        if not eps_dir.exists() or not eps_dir.is_dir():
-            return []
-
+        """Discover valid episode directories and their metadata, without a step's earlier attempts."""
         episodes: list[EpisodeDescriptor] = []
-        for ep_dir in sorted(eps_dir.iterdir()):
+        for ep_dir in counted_episodes(self.benchmark_dir(benchmark_id)):
             ep = self.describe_episode(ep_dir, benchmark_id)
             if ep is not None:
                 episodes.append(ep)

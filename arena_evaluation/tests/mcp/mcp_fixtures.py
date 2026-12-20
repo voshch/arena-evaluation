@@ -447,7 +447,7 @@ def build_runs(root: pathlib.Path) -> pathlib.Path:
             planner="dwb",
             map="map_empty",
             stage="s1",
-            recording_started_at="2026-10-19T12:00:00",
+            recording_started_at=_iso(now - 55),
             python_version="3.12",
             ros_distro="jazzy",
             modes={},

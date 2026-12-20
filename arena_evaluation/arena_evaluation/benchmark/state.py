@@ -17,6 +17,8 @@ import yaml
 from arena_runtime.env.task_layer import decode_modes
 from rclpy.parameter import Parameter
 
+from arena_evaluation.storage.attempts import STATE_FILENAME
+
 from .lockstep import LockstepSummary
 from .step import StepErrorKind, StepResult
 
@@ -192,7 +194,7 @@ def _union_steps(path: pathlib.Path) -> dict[str, StepResult]:
 
 
 class StateFile:
-    _STATE_FILENAME = ".benchmark_state.json"
+    _STATE_FILENAME = STATE_FILENAME
 
     def __init__(self, path: pathlib.Path, steps: dict[str, StepResult], lane: str | None = None) -> None:
         self.path = path
