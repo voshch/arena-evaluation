@@ -96,6 +96,8 @@ the DDS graph until its lease expires and a request sent there is never answered
 A step interrupted by a sim death is recorded `failed` with `error_kind=sim_dead`, which is
 part of the systemic set. Exactly one worker restarts the runtime per death (an asyncio lock
 plus a generation counter); the others wait for the new generation and then spawn a fresh env.
+A restart for an env that could not be spawned is such a death for the steps in flight on the other
+envs, so no recorder outlives the runtime it was started for.
 
 An episode of a robot cut off from its env (no pose, no global plan to its goal, no command from its
 planner, no motion under commands, see [env/README.md](../../../../arena_runtime/arena_runtime/arena_runtime/env/README.md#cut-off-robots))

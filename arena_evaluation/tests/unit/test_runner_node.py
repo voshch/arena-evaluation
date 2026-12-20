@@ -16,6 +16,7 @@ from arena_evaluation.benchmark.runner import (  # noqa: E402
     ARENA_NODE_FQN,
     BenchmarkRunner,
 )
+from arena_evaluation.benchmark.runner_plan import _SimDied  # noqa: E402
 from arena_evaluation.benchmark.state import Manifest, RunDir  # noqa: E402
 from arena_evaluation.benchmark.step import Step, StepErrorKind, StepResult  # noqa: E402
 from arena_evaluation_msgs.srv import RecordEpisode  # noqa: E402
@@ -397,6 +398,21 @@ def test_spent_sim_death_budget_aborts_without_restarting(tmp_path: pathlib.Path
         return verdict, runner._retry_budget.sim_deaths, runner._sim_generation
 
     assert _drive(tmp_path, body, max_sim_deaths=1) == ((False, True), 1, 0)
+
+
+def test_a_restart_for_a_failed_spawn_ends_the_step_in_flight_on_another_env(tmp_path: pathlib.Path):
+    async def body(runner: BenchmarkRunner) -> None:
+        in_flight = asyncio.ensure_future(runner._await_alive(asyncio.Event().wait(), env_id=0, what="run_episode result on env 0"))
+        await _settle()
+        restart = asyncio.ensure_future(runner._recover_sim("spawn_env failed on a used runtime", runner._sim_generation))
+        try:
+            await asyncio.wait_for(in_flight, timeout=0.8)
+        finally:
+            restart.cancel()
+            await asyncio.gather(restart, return_exceptions=True)
+
+    with pytest.raises(_SimDied, match="spawn_env failed on a used runtime"):
+        _drive(tmp_path, body)
 
 
 def test_group_queue_aborts_when_the_sim_is_dead_before_the_env_spawns(
