@@ -278,3 +278,11 @@ def test_a_goal_inside_the_robots_clearance_of_a_wall_has_no_oracle_verdict() ->
     assert out["osr"] is None
     assert out["osr_null_reason"] == "not_applicable"
     assert out["success_geodesic"] is None
+
+
+def test_a_search_whose_pose_no_planner_was_sent_to_has_no_route_metrics() -> None:
+    episode = _episode([START, GOAL], "vln_search", goal=START)
+    assert episode.phases is not None
+    episode.phases["phases"][-1] |= {"goto": "caller", "until": "robot sees caller within 1.0", "dispatch": False}
+    out = _run(episode, _grid(wall=False), success=True)
+    assert {name: out[name] for name in ("ne", "osr", "success_geodesic", "spl_geodesic", "ndtw", "sdtw")} == dict.fromkeys(("ne", "osr", "success_geodesic", "spl_geodesic", "ndtw", "sdtw"))

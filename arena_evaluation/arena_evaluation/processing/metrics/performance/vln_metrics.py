@@ -200,11 +200,11 @@ def stuck_window(
 
 
 def route(phases: dict | None) -> tuple[list[tuple[float, float]], float | None]:
-    """Map-frame (x, y) of every goto in the robot's EpisodeRecord.phases entry, in order, and the last one's tolerance radius."""
+    """Map-frame (x, y) of each goto and the last one's tolerance, empty if no planner got it."""
     if not phases:
         return [], None
     legs = [(phase, pose) for phase, pose in zip(phases["phases"], phases["map_poses"], strict=True) if pose is not None]
-    if not legs:
+    if not legs or legs[-1][0].get("dispatch") is False:
         return [], None
     return [(float(pose[0]), float(pose[1])) for _, pose in legs], legs[-1][0].get("tolerance_radius") or None
 
