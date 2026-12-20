@@ -125,12 +125,13 @@ def test_runtime_launch_args_keep_an_explicit_paused_lockstep():
 def test_pending_skips_ok_and_plain_failures_but_retries_systemic_ones(
     tmp_path: pathlib.Path,
 ):
-    suite = _suite(*(_stage(f"s{i}") for i in range(5)))
+    suite = _suite(*(_stage(f"s{i}") for i in range(6)))
     states = {
         "a/s0": _result("a/s0", "ok"),
         "a/s1": _result("a/s1", "failed", StepErrorKind.INTERNAL),
         "a/s2": _result("a/s2", "failed", StepErrorKind.SIM_DEAD),
         "a/s3": _result("a/s3", "partial"),
+        "a/s4": _result("a/s4", "failed", StepErrorKind.ENV_FAULT),
     }
     RunDir.create(tmp_path, "r", _manifest("0" * 40)).state.write(states)
     run_dir = RunDir.open(tmp_path, "r")
@@ -152,8 +153,8 @@ def test_pending_skips_ok_and_plain_failures_but_retries_systemic_ones(
         record_root=tmp_path / "r",
     )
 
-    assert [s.key for s in pending] == ["a/s2", "a/s3", "a/s4"]
-    assert [s.key for s in retried] == ["a/s1", "a/s2", "a/s3", "a/s4"]
+    assert [s.key for s in pending] == ["a/s2", "a/s3", "a/s4", "a/s5"]
+    assert [s.key for s in retried] == ["a/s1", "a/s2", "a/s3", "a/s4", "a/s5"]
 
 
 def test_planner_identity_prefers_the_mobile_cap_planners():

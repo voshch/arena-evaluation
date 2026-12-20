@@ -82,7 +82,8 @@ _LATCHED = QoSProfile(
     reliability=QoSReliabilityPolicy.RELIABLE,
     durability=QoSDurabilityPolicy.TRANSIENT_LOCAL,
 )
-_SYSTEMIC = (StepErrorKind.ENV_SETUP, StepErrorKind.ROBOT_SETUP, StepErrorKind.SIM_DEAD)
+_ABORTING = (StepErrorKind.ENV_SETUP, StepErrorKind.ROBOT_SETUP, StepErrorKind.SIM_DEAD)
+_SYSTEMIC = (*_ABORTING, StepErrorKind.ENV_FAULT)
 _RETRY_ON_RESUME = (*_SYSTEMIC, StepErrorKind.EPISODE_TIMEOUT, StepErrorKind.RECORDER)
 _ADAPTER_RESET_FAILED = "adapter reset failed"
 _CAP_KEYS = ("mobile", "arm", "planner")

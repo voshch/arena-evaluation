@@ -97,7 +97,11 @@ A step interrupted by a sim death is recorded `failed` with `error_kind=sim_dead
 part of the systemic set. Exactly one worker restarts the runtime per death (an asyncio lock
 plus a generation counter); the others wait for the new generation and then spawn a fresh env.
 
-A cell that ends `failed` with a systemic kind (`sim_dead`, `env_setup`, `robot_setup`) is
+An episode of a robot cut off from its env (no pose, no global plan to its goal, no command from its
+planner, no motion under commands, see [env/README.md](../../../../arena_runtime/arena_runtime/arena_runtime/env/README.md#cut-off-robots))
+fails its step with `error_kind` `env_fault` and gets no `progress.csv` row.
+
+A cell that ends `failed` with a systemic kind (`sim_dead`, `env_setup`, `robot_setup`, `env_fault`) is
 retried up to `--retries` times (default 1, `0` never retries, `-1` retries forever). Every
 retry runs on a fresh env: the current env is despawned, the cell goes back to the head of its
 block queue, and a sim death recovers the runtime first. A retried attempt is not recorded, so
@@ -105,7 +109,7 @@ only a cell's final outcome reaches `progress.csv`, the state file and the progr
 A cell that exhausts its retries is recorded failed and the queue moves on with a fresh env.
 `--max-sim-deaths` (default 3) is the breaker that always stands: that many distinct sim deaths
 abort the run (exit 1) whatever `--retries` allows. A cell that exhausts its retries while no
-episode has run anywhere aborts the run as a setup failure.
+episode has run anywhere aborts the run as a setup failure, unless it failed on an `env_fault`.
 
 A despawn whose service call or registry wait times out marks the sim dead with reason
 `despawn timed out`: that is the inference rule for a hung sim that never raised a flag.

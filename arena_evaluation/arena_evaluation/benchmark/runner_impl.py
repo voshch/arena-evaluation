@@ -19,6 +19,7 @@ import rclpy
 from arena_evaluation_msgs.msg import BenchmarkState
 from arena_evaluation_msgs.srv import RecordEpisode
 from arena_rclpy_mixins import ActionClientWrapper, ClientWrapper
+from arena_runtime.env.stream_watch import ENV_FAULT
 from arena_runtime.env.task_layer import decode_modes, task_layer
 from arena_runtime_msgs.action import RunEpisode
 from arena_runtime_msgs.msg import (
@@ -36,6 +37,7 @@ from rclpy.action.client import ClientGoalHandle
 from .lockstep import LockstepSummary, format_report, format_table
 from .progress_display import BenchmarkProgressDisplay
 from .runner_plan import (
+    _ABORTING,
     _ADAPTER_RESET_FAILED,
     _ARENA_ORPHAN_GRACE_S,
     _ARENA_SIGINT_GRACE_S,
@@ -1130,6 +1132,9 @@ class _RunnerExecMixin(_RunnerExecHost):
                 ep_ended_wall = time.time()
                 result: RunEpisode.Result = result_obj.result
                 episode_id = result.episode_id
+                if ENV_FAULT in result.info:
+                    _log.error(f"[{ep_idx + 1}/{step.episodes}] {step.key} env={env_id} ENV FAULT: {result.info} -- aborting step")
+                    return _result("failed", StepErrorKind.ENV_FAULT, result.info)
                 if result.state == RunEpisode.Result.FATAL:
                     _log.error(f"[{ep_idx + 1}/{step.episodes}] {step.key} env={env_id} FATAL: {result.info} -- aborting step")
                     return _result(
@@ -1605,7 +1610,7 @@ class _RunnerExecMixin(_RunnerExecHost):
                     error_detail=res.error_detail,
                     sim_sec=res.sim_s,
                 )
-            return sum(r.episodes_run for r in results.values()) == 0 and res.status == "failed" and res.error_kind in _SYSTEMIC
+            return sum(r.episodes_run for r in results.values()) == 0 and res.status == "failed" and res.error_kind in _ABORTING
 
         world_maps: list[str | None] = [None] if self._world_swap else list(dict.fromkeys(step.stage.map for step in pending))
         aborted_systemic = False

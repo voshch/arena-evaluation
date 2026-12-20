@@ -19,6 +19,8 @@ from arena_evaluation.benchmark.runner import (  # noqa: E402
 from arena_evaluation.benchmark.state import Manifest, RunDir  # noqa: E402
 from arena_evaluation.benchmark.step import Step, StepErrorKind, StepResult  # noqa: E402
 from arena_evaluation_msgs.srv import RecordEpisode  # noqa: E402
+from arena_runtime.env.stream_watch import EnvFault  # noqa: E402
+from arena_runtime_msgs.action import RunEpisode  # noqa: E402
 from arena_runtime_msgs.msg import (  # noqa: E402
     EnvRecord,
     EnvRegistry,
@@ -29,6 +31,7 @@ from arena_runtime_msgs.msg import (  # noqa: E402
     SimState,
 )
 from arena_runtime_msgs.srv import LifecycleHold, QueueEpisode  # noqa: E402
+from rclpy.action import ActionServer  # noqa: E402
 from rclpy.executors import SingleThreadedExecutor  # noqa: E402
 
 T = typing.TypeVar("T")
@@ -574,6 +577,47 @@ def test_env_vanishing_before_its_recorder_starts_releases_the_recorder_hold(tmp
 
     assert (result.status, result.error_kind) == ("failed", StepErrorKind.ENV_SETUP)
     assert (acquired, holds, held, sim_dead) == (1, set(), set(), False)
+
+
+class _EpisodeServer:
+    """An env's run_episode action on its own node, ending every episode FATAL with `info`."""
+
+    def __init__(self, runner: BenchmarkRunner, env_id: int, info: str) -> None:
+        self._info = info
+        self._runtime = _runtime(runner)
+        self._node = rclpy.create_node(f"episodes_{env_id}")
+        self._server = ActionServer(self._node, RunEpisode, f"/arena/env_{env_id}/lifecycle/run_episode", self._run)
+        self._runtime.serve(self._node)
+
+    def _run(self, goal_handle: typing.Any) -> RunEpisode.Result:
+        goal_handle.succeed()
+        return RunEpisode.Result(state=RunEpisode.Result.FATAL, info=self._info)
+
+    def close(self) -> None:
+        self._runtime.stop(self._node)
+        self._server.destroy()
+        self._node.destroy_node()
+
+
+@pytest.mark.parametrize(
+    ("info", "kind"),
+    [(str(EnvFault("robot 'jackal': its pose has not updated for 10 sim s")), StepErrorKind.ENV_FAULT), ("robot launch failed", StepErrorKind.ROBOT_SETUP)],
+)
+def test_a_fatal_episode_fails_its_step_with_the_kind_its_reason_names(tmp_path: pathlib.Path, info: str, kind: StepErrorKind):
+    async def body(runner: BenchmarkRunner) -> StepResult:
+        await _with_env_clients(runner, 3)
+        runner._open_progress(1)
+        runner._on_envs(_registry(3))
+        server = _EpisodeServer(runner, 3, info)
+        try:
+            return await asyncio.wait_for(runner._run_episodes(_step(episodes=2), 3, slot_index=0), 20.0)
+        finally:
+            server.close()
+
+    res = _drive(tmp_path, body)
+
+    assert (res.status, res.error_kind, res.episodes_run) == ("failed", kind, 0)
+    assert info in res.error_detail
 
 
 class _RecorderServer:
