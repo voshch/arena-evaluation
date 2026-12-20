@@ -270,3 +270,11 @@ def test_refused_route_returns_a_vocabulary_null_reason() -> None:
         False,
         "not_applicable",
     )
+
+
+def test_a_goal_inside_the_robots_clearance_of_a_wall_has_no_oracle_verdict() -> None:
+    goal = (7.95, 3.0)
+    out = _run(_episode([(3.0, 3.0), goal], "vln_goal_at_wall", goal=goal), _grid(wall=True), success=True)
+    assert out["osr"] is None
+    assert out["osr_null_reason"] == "not_applicable"
+    assert out["success_geodesic"] is None

@@ -332,7 +332,7 @@ class VlnMetricsCalculator(BaseMetricCalculator):
         if final_route.null_reason is not None:
             results["ne_null_reason"] = final_route.null_reason
         goal_cell = grid.cell_of(*goal_xy)
-        if goal_cell is None:
+        if goal_cell is None or grid.lethal[goal_cell[1], goal_cell[0]]:
             if threshold is not None and final_route.null_reason is not None:
                 results["osr"] = None
                 results["osr_null_reason"] = final_route.null_reason
