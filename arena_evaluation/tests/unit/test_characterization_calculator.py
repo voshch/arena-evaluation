@@ -4,6 +4,7 @@ import polars as pl
 import pytest
 from polars.testing import assert_series_equal
 
+from arena_evaluation.processing.alignment import TRACK_ALIGN_TOLERANCE_NS, asof_join
 from arena_evaluation.processing.metrics.ecological.characterization import (
     CharacterizationCalculator,
 )
@@ -301,3 +302,15 @@ def test_a_power_stream_without_samples_in_the_window_leaves_the_power_series_nu
     assert out["char_leq_dba"] is None
     series = _series(calc, ep)
     assert series["dba"].is_null().all()
+
+
+def test_a_slow_command_stream_holds_each_command_until_the_robot_timeout():
+    step_ns = SEC // 20
+    base = pl.DataFrame({"t_ns": [index * step_ns for index in range(16)], "x": [0.05 * index for index in range(16)], "y": [0.0] * 16})
+    commands = pl.DataFrame({"t_ns": [0, 4 * step_ns, 8 * step_ns, 12 * step_ns], "linear_x": [1.0] * 4, "linear_y": [0.0] * 4, "angular_z": [0.0] * 4})
+    aligned = asof_join(base, commands, tolerance_ns=TRACK_ALIGN_TOLERANCE_NS)
+
+    table = _series(_calc(), _episode(aligned, topics={"robot_cmd_vel": commands}))
+
+    assert aligned["linear_x"].null_count() == 4
+    assert table["vx_target_mps"].to_list() == [1.0] * 16
