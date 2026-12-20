@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import pathlib
 from collections.abc import Callable
 
@@ -19,7 +20,7 @@ from rclpy.serialization import deserialize_message, serialize_message
 from std_msgs.msg import String
 from tf2_msgs.msg import TFMessage
 
-from arena_evaluation.ingestion.recorder import DataRecorderNode
+from arena_evaluation.ingestion.recorder import DataRecorderNode, RateGate, min_interval_ns
 from arena_evaluation.processing.telemetry.messages import robot_id_of, topic_parts
 
 _CONVERTER = rosbag2_py.ConverterOptions(input_serialization_format="cdr", output_serialization_format="cdr")
@@ -191,3 +192,27 @@ def test_a_rate_of_zero_passes_every_message(make_node, tmp_path: pathlib.Path):
         callback(String(data=str(t_ns)))
 
     assert [ts for ts, _ in _strings(read())] == [0, 0, 1, 2]
+
+
+_CLOCK_TICK_NS = 33_300_000
+
+
+@pytest.mark.parametrize(
+    ("published_hz", "configured_hz", "recorded_hz"),
+    [(10, 10, 10), (15, 10, 10), (40, 10, 10), (10, 20, 10), (20, 20, 20), (30, 20, 20), (50, 50, 30)],
+)
+def test_a_stream_stamped_by_a_coarse_clock_is_recorded_at_its_configured_rate(published_hz: int, configured_hz: int, recorded_hz: int):
+    seconds = 60
+    arrivals = [math.ceil(index * 1e9 / published_hz / _CLOCK_TICK_NS) * _CLOCK_TICK_NS for index in range(published_hz * seconds)]
+    gate = RateGate(min_interval_ns(configured_hz))
+
+    accepted = [t_ns for t_ns in arrivals if gate.accept(t_ns)]
+
+    assert len(accepted) / seconds == pytest.approx(recorded_hz, rel=0.02)
+    assert len(set(accepted)) == len(accepted)
+
+
+def test_a_gap_in_a_stream_is_not_made_up_for():
+    gate = RateGate(100)
+
+    assert [t_ns for t_ns in (0, 100, 1000, 1010, 1020, 1100, 1110, 1200) if gate.accept(t_ns)] == [0, 100, 1000, 1010, 1110]

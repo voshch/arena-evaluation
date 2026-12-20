@@ -374,13 +374,13 @@ def test_stop_episode_keeps_the_transforms_already_written(make_node, tmp_path):
 def test_clock_backward_jump_clears_the_tf_frame_state(make_node):
     node = make_node(current_time=10_000_000_000)
     node._tf_callback(_tf_message(("map", "odom", 1.0, 9_000_000_000)))
-    assert node._tf_last_written == {(b"map", b"odom"): 9_000_000_000}
+    assert list(node._tf_gates) == [(b"map", b"odom")]
     msg = Clock()
     msg.clock.sec = 5
 
     node.clock_callback(msg)
 
-    assert node._tf_last_written == {}
+    assert node._tf_gates == {}
 
 
 # Writer plumbing: _register_topic / _ensure_topic_in_bag / _write_to_bag_at

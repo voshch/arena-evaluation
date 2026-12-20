@@ -55,7 +55,7 @@ _CONTROLLER_ODOM_PHYSICS: Final[frozenset[str]] = frozenset({"gazebo"})
 
 
 def min_interval_ns(rate_hz: float) -> int:
-    """The smallest gap between two samples of a rate_hz stream in whole nanoseconds, 0 when unthrottled."""
+    """The interval of a rate_hz stream in whole nanoseconds, 0 when unthrottled."""
     if rate_hz <= 0.0:
         return 0
     return math.ceil(_NS_PER_SECOND / rate_hz)
@@ -113,18 +113,19 @@ def _stamp_ns(stamp: Time) -> int:
 
 @dataclasses.dataclass(slots=True)
 class RateGate:
-    """Accept a nanosecond timestamp stream at most once per interval, both boundaries included."""
+    """Pass a nanosecond timestamp stream at one sample per interval on average."""
 
     interval_ns: int
-    last_ns: int | None = None
+    due_ns: int | None = None
 
     def accept(self, t_ns: int) -> bool:
-        """Whether the sample at t_ns passes, opening the next interval from its own stamp."""
-        if self.interval_ns <= 0:
+        """Whether the sample at t_ns passes, moving the due time one interval on."""
+        if self.due_ns is None:
+            self.due_ns = t_ns + self.interval_ns
             return True
-        if self.last_ns is not None and t_ns - self.last_ns < self.interval_ns:
+        if t_ns < self.due_ns:
             return False
-        self.last_ns = t_ns
+        self.due_ns = max(self.due_ns + self.interval_ns, t_ns + min(self.interval_ns, 1))
         return True
 
 
@@ -345,7 +346,7 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
         self.writer_lock = threading.Lock()
         # guards the tf frame-family state against the start_episode service callback group
         self._tf_lock = threading.Lock()
-        self._tf_last_written: dict[tuple[bytes, bytes], int] = {}
+        self._tf_gates: dict[tuple[bytes, bytes], RateGate] = {}
         self._tf_intervals_ns: dict[bytes, int] = {}
         self.writer: rosbag2_py.SequentialWriter | None = None
         self.topics_metadata: dict[str, rosbag2_py.TopicMetadata] = {}
@@ -478,7 +479,7 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
         self._close_current_writer()
 
         with self._tf_lock:
-            self._tf_last_written = {}
+            self._tf_gates = {}
         self._throttle_gates.clear()
 
         ep_name = f"episode_{global_episode_id:03d}"
@@ -707,7 +708,7 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
             self._log_warn(f"Backward time jump detected: {self.current_time} -> {new_time}")
             self._throttle_gates.clear()
             with self._tf_lock:
-                self._tf_last_written.clear()
+                self._tf_gates.clear()
 
         self.current_time = new_time
 
@@ -1006,13 +1007,12 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
             self._write_to_bag_at("/tf", tf_cdr.message(raw, by_stamp[stamp_ns]), stamp_ns)
 
     def _accept_transform(self, transform: tf_cdr.Transform) -> bool:
-        """Whether the transform passes its family interval, its stamp recorded when it does. Call under _tf_lock."""
+        """Whether the transform passes the rate gate of its frame pair. Call under _tf_lock."""
         key = (transform.frame_id, transform.child_frame_id)
-        last_ns = self._tf_last_written.get(key)
-        if last_ns is not None and transform.stamp_ns - last_ns < self._tf_interval_ns(transform.child_frame_id):
-            return False
-        self._tf_last_written[key] = transform.stamp_ns
-        return True
+        gate = self._tf_gates.get(key)
+        if gate is None:
+            gate = self._tf_gates[key] = RateGate(self._tf_interval_ns(transform.child_frame_id))
+        return gate.accept(transform.stamp_ns)
 
     def _tf_interval_ns(self, child_frame_id: bytes) -> int:
         """The tf_frames cap of a child frame, the /tf rate when no family pattern matches."""
