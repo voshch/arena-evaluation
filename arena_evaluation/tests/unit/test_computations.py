@@ -450,6 +450,20 @@ def test_composite_and_top_n_ranking_unrounded_precision(
     ]
 
 
+def test_a_planner_missing_a_metric_gets_no_composite_score_and_the_metric_is_named(tmp_path: pathlib.Path) -> None:
+    rows = [
+        {"episode_id": 0, "planner": "complete", "seed": 1, "time_to_goal": 10.0, "path_length_m": 30.0, "is_reference": False},
+        {"episode_id": 1, "planner": "worst_path", "seed": 1, "time_to_goal": 20.0, "path_length_m": 40.0, "is_reference": False},
+        {"episode_id": 2, "planner": "no_path", "seed": 1, "time_to_goal": 10.0, "path_length_m": None, "is_reference": False},
+    ]
+    res = run_computation("composite_ranking", BenchmarkCatalog.open(_make_benchmark(tmp_path / "bench", rows)), {"metrics": ["time_to_goal", "path_length_m"]})
+
+    ranks = {r["planner"]: (r["rank"], r["composite_score"]) for r in res.summary.to_dicts()}
+    assert ranks["no_path"] == (None, None)
+    assert ranks["complete"][0] == 1
+    assert "composite_missing:no_path=path_length_m" in res.diagnostics
+
+
 def test_correlation_paired_diff_and_cluster_bootstrap_ci(
     tmp_path: pathlib.Path,
 ) -> None:
