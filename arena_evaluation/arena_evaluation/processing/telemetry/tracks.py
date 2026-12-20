@@ -70,9 +70,18 @@ def is_base_frame(frame: str, base_frames: frozenset[str]) -> bool:
     return frame.strip("/").lower().rpartition("/")[2] in base_frames
 
 
+def _prefixed_legacy_base_frame(frame: str) -> bool:
+    return frame.strip("/").lower().rpartition("/")[2].endswith(tuple(f"_{name}" for name in LEGACY_BASE_FRAMES))
+
+
 def is_ground_truth(parent: str, child: str, base_frames: frozenset[str]) -> bool:
-    """Whether a transform is a map, world, or odom to robot-base pose."""
-    return _named_frame(parent.strip("/").lower(), _GROUND_TRUTH_FRAMES) and is_base_frame(child, base_frames)
+    """Whether a transform carries a robot's ground-truth base pose."""
+    parent_frame = parent.strip("/").lower()
+    if not _named_frame(parent_frame, _GROUND_TRUTH_FRAMES):
+        return False
+    if is_base_frame(child, base_frames):
+        return True
+    return base_frames == LEGACY_BASE_FRAMES and _named_frame(parent_frame, ("odom",)) and _prefixed_legacy_base_frame(child)
 
 
 def _command_twist(envelope: Envelope[Twist | TwistStamped]) -> Twist:
