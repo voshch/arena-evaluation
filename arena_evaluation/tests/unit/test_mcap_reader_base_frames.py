@@ -55,6 +55,20 @@ def test_the_ground_truth_pose_follows_the_recorded_base_frame(tmp_path: pathlib
     assert tracks.filter(pl.col("pose_source") == "tf_gt").select("x", "y").rows() == [(1.0, 2.0)]
 
 
+def test_an_episode_recording_follows_the_base_frame_its_run_snapshots_name(tmp_path: pathlib.Path):
+    run = tmp_path / "run"
+    episode = run / "episodes" / "episode_000"
+    episode.mkdir(parents=True)
+    odom = {"header": _header(), "pose": {"pose": {"position": {}, "orientation": {"w": 1.0}}}, "twist": {"twist": {}}}
+    tf = {"transforms": [_transform("env_0/rover/odom", "env_0/rover/robot_base_footprint", 1.0, 2.0)]}
+    _write_bag(episode / "episode_000.mcap", [("/env_0/rover/odom", ODOMETRY, odom, 0), ("/tf", TF_MESSAGE, tf, SEC)])
+    _snapshot(run, "env_0_rover", "robot_base_footprint")
+
+    tracks = MCAPReader(episode / "episode_000.mcap").read(episode / "topics")["env_0_rover"].robot_tracks.collect()
+
+    assert tracks.select("x", "y").rows() == [(1.0, 2.0)]
+
+
 def test_a_run_without_snapshots_keeps_following_the_conventional_frames(tmp_path: pathlib.Path):
     run = tmp_path / "run"
     _run(run)

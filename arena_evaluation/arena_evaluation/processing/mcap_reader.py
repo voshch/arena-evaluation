@@ -96,6 +96,12 @@ def recorded_base_frames(run_dir: pathlib.Path) -> frozenset[str]:
     return frozenset(names) or LEGACY_BASE_FRAMES
 
 
+def _run_dir_of(recording: pathlib.Path) -> pathlib.Path:
+    """The run folder whose `robots/` holds a recording's caps snapshots."""
+    folder = recording if recording.is_dir() else recording.parent
+    return folder.parent.parent if folder.parent.name == "episodes" else folder
+
+
 def anchor_at(anchors: list[Anchor], t_ns: int) -> tuple[float, float]:
     """The anchor in effect at t_ns: the last one at or before it, the first one before any."""
     ox, oy = anchors[0][1:]
@@ -159,8 +165,7 @@ class MCAPReader:
         for path in files:
             if not path.exists():
                 raise FileNotFoundError(f"MCAP file not found: {path}")
-        run_dir = self.data_path.resolve()
-        base_frames = recorded_base_frames(run_dir if run_dir.is_dir() else run_dir.parent)
+        base_frames = recorded_base_frames(_run_dir_of(self.data_path.resolve()))
         ingest = _Ingest(
             TableSink(out_dir, flush_rows=self._flush_rows),
             environment=self._environment,
