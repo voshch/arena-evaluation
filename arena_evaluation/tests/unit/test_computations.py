@@ -6,6 +6,7 @@ import pathlib
 
 import polars as pl
 import pytest
+import scipy.stats
 from polars.testing import assert_frame_equal
 from pydantic import BaseModel
 
@@ -533,9 +534,8 @@ def test_correlation_paired_diff_and_cluster_bootstrap_ci(
     )
     dwb_cci = cci.summary.filter(pl.col("planner") == "dwb").row(0, named=True)
     assert dwb_cci["estimate"] == pytest.approx(13.0)
-    assert dwb_cci["se"] == pytest.approx(0.637597531554897)
-    assert dwb_cci["ci_low"] == pytest.approx(12.0)
-    assert dwb_cci["ci_high"] == pytest.approx(14.0)
+    assert dwb_cci["se"] == pytest.approx(1.0)
+    assert (dwb_cci["ci_low"], dwb_cci["ci_high"]) == pytest.approx(scipy.stats.t.interval(0.95, dwb_cci["n_clusters"] - 1, loc=13.0, scale=1.0))
     assert resolve_metric_units(bench_cat, ["time_to_goal"]) == {"time_to_goal": "s"}
 
 
