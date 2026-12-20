@@ -46,7 +46,7 @@ JUDGE_AGREES = define_metric(
     pl.Boolean,
     scopes=(MetricScope.ROBOT,),
     unit="",
-    description="Whether the shared judge's replay contradicts a recorded phase verdict or violated condition; a phase the record marks failed and the replay does not meet agrees, only a contradiction is reported.",
+    description="Whether the shared judge's replay contradicts a recorded phase verdict or violated condition; a phase the record marks failed agrees unless the replay meets it before the last sample of its span, only a contradiction is reported.",
     null_reason=True,
 )
 PHASES_DROPPED = define_metric(
@@ -281,7 +281,7 @@ def _replay_phase_step(
             if index >= first and (last is None or index <= last):
                 cmon.update(sample, polygons)
         if monitor.step(sample, polygons, action_done, signal):
-            replay_met = True
+            replay_met = not (closing and index in failed)
             break
     for j, verdict in enumerate(monitor.finish()):
         if verdict is False:

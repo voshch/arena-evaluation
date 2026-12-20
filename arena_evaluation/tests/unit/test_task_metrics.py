@@ -162,6 +162,36 @@ def test_replay_takes_gesture_outcome_from_the_record():
     results = _calc().calculate(_episode(phases, poses, snapshot), {})
     assert results["phase_outcomes"] == ["failed", "met"]
     assert results["phases_failed"] == 1
+    assert results["judge_agrees"] is True
+    assert results["judge_disagreements"] == []
+
+
+def test_replay_fails_a_reach_the_record_failed_on_the_tick_it_began():
+    phases = {
+        "phases": [
+            {"goto": [1.0, 1.0, 0.0], "tolerance_radius": 0.5, "tolerance_angle": 0.0, "hold_time": 0.0},
+            {"reach": "ready", "planning_time": 2.0},
+            {"reach": "random", "planning_time": 2.0},
+        ],
+        "conditions": [],
+    }
+    poses = _poses([(0.0, 1.0, 1.0), (1.0, 1.0, 1.0), (1.1, 1.0, 1.0), (1.2, 1.0, 1.0)])
+    snapshot = _snapshot(_robot_rows(0, "0") + _robot_rows(int(1.05 * S), "1", met="0") + _robot_rows(int(1.15 * S), "2", met="0", failed="1") + _robot_rows(int(1.25 * S), "", met="0", failed="1,2"))
+    results = _calc().calculate(_episode(phases, poses, snapshot), {})
+    assert results["phase_outcomes"] == ["met", "failed", "failed"]
+    assert results["goal_condition_rate"] == pytest.approx(1 / 3)
+    assert results["judge_agrees"] is True
+    assert results["judge_disagreements"] == []
+
+
+def test_replay_contradicts_a_failed_goto_it_meets_before_the_failure():
+    phases = {
+        "phases": [{"goto": [1.0, 1.0, 0.0], "tolerance_radius": 0.5, "tolerance_angle": 0.0, "hold_time": 0.0}],
+        "conditions": [],
+    }
+    poses = _poses([(0.0, 1.0, 1.0), (1.0, 1.0, 1.0), (2.0, 1.0, 1.0)])
+    snapshot = _snapshot(_robot_rows(0, "0") + _robot_rows(int(2.5 * S), "", failed="0"))
+    results = _calc().calculate(_episode(phases, poses, snapshot), {})
     assert results["judge_agrees"] is False
     assert results["judge_disagreements"] == ["phase 0 recorded as failed but met in replay"]
 
