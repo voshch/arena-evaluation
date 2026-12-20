@@ -23,6 +23,7 @@ if typing.TYPE_CHECKING:
     from arena_evaluation.processing.scoped_evaluator import ScopedFactTables
 
 from arena_evaluation.processing.dimension_rows import episode_dimensions
+from arena_evaluation.processing.env_siblings import env_outliers
 from arena_evaluation.processing.mcap_reader import MCAPReader, load_bundles
 from arena_evaluation.processing.metrics.common.alignment import (
     TRACK_ALIGN_TOLERANCE_NS,
@@ -1300,5 +1301,7 @@ class ProcessingPipeline:
         benchmark_dir = self.folder_manager.benchmark_dir(benchmark_id)
         enforce_benchmark_contract(benchmark_dir)
         write_benchmark_stamp(benchmark_dir)
+        for outlier in env_outliers(benchmark_dir):
+            print(outlier.describe())
         print(f"Done. {len(episodes)} episodes -> {benchmark_dir}")
         return benchmark_dir
