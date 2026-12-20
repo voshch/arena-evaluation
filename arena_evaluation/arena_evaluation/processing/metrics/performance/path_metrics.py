@@ -21,6 +21,8 @@ from arena_evaluation.storage.schemas import AlignedEpisodeBundle
 NANOSECONDS_PER_SECOND: typing.Final[float] = 1e9
 MIN_STEP_M: typing.Final[float] = 1e-3  # consecutive samples closer than this are one point
 MIN_CURVATURE_POINTS: typing.Final[int] = 3
+CURVATURE_SPACING_M: typing.Final[float] = 0.05
+MOVING_SPEED_MPS: typing.Final[float] = 0.1
 
 SERIES_SCHEMA: typing.Final[pl.Schema] = SeriesPathMetrics.polars_schema()
 
@@ -46,7 +48,7 @@ CURVATURE_MAX = define_metric(
     pl.Float64,
     scopes=(MetricScope.ROBOT,),
     unit="1/m",
-    description="Peak Menger curvature over the distinct ground-truth path triples.",
+    description="Peak Menger curvature over ground-truth path points at least 5 cm apart whose two steps both move at 0.1 m/s or more, so a turn on the spot does not count. NULL without such a triple.",
     null_reason=True,
 )
 CURVATURE_MEAN = define_metric(
@@ -54,7 +56,7 @@ CURVATURE_MEAN = define_metric(
     pl.Float64,
     scopes=(MetricScope.ROBOT,),
     unit="1/m",
-    description="Mean Menger curvature over the distinct ground-truth path triples; NULL without a valid triple.",
+    description="Mean Menger curvature over ground-truth path points at least 5 cm apart whose two steps both move at 0.1 m/s or more, so a turn on the spot does not count. NULL without such a triple.",
     null_reason=True,
 )
 PATH_LENGTH_M = define_metric(
@@ -123,8 +125,34 @@ def _angle_difference_rad(first: np.ndarray, second: np.ndarray) -> np.ndarray:
     return np.pi - np.abs(np.abs(first - second) - np.pi)
 
 
-def _curvature_arrays(pos_x_m: np.ndarray, pos_y_m: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Per-sample Menger curvature, normalized curvature and roughness, NaN where a triple is undefined."""
+def _spaced_moving_curvature(t_ns: np.ndarray, path_2d: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Indices, Menger and normalized curvature of driving triples CURVATURE_SPACING_M apart."""
+    kept = [0]
+    for index in range(1, len(path_2d)):
+        if np.hypot(*(path_2d[index] - path_2d[kept[-1]])) >= CURVATURE_SPACING_M:
+            kept.append(index)
+    empty = np.array([], dtype=np.int64), np.array([]), np.array([])
+    if len(kept) < MIN_CURVATURE_POINTS:
+        return empty
+    points = path_2d[kept]
+    p0, p1, p2 = points[:-2], points[1:-1], points[2:]
+    d01 = np.linalg.norm(p0 - p1, axis=1)
+    d12 = np.linalg.norm(p1 - p2, axis=1)
+    d20 = np.linalg.norm(p2 - p0, axis=1)
+    v1 = p1 - p0
+    v2 = p2 - p0
+    triangle_area = np.abs(v1[:, 0] * v2[:, 1] - v1[:, 1] * v2[:, 0]) / 2.0
+    divisor = d01 * d12 * d20
+    with np.errstate(divide="ignore", invalid="ignore"):
+        curvature = np.where(divisor == 0.0, 0.0, 4.0 * triangle_area / divisor)
+    step_s = np.diff(t_ns[kept].astype(np.float64)) / NANOSECONDS_PER_SECOND
+    moving = (d01 >= MOVING_SPEED_MPS * step_s[:-1]) & (d12 >= MOVING_SPEED_MPS * step_s[1:])
+    middle = np.asarray(kept[1:-1], dtype=np.int64)
+    return middle[moving], curvature[moving], (curvature * (d01 + d12))[moving]
+
+
+def _curvature_arrays(t_ns: np.ndarray, pos_x_m: np.ndarray, pos_y_m: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Per-sample curvature and normalized curvature while driving, and roughness, NaN where undefined."""
     sample_count = len(pos_x_m)
     curvature_inv_m = _nan_array(sample_count)
     normalized_curvature = _nan_array(sample_count)
@@ -140,20 +168,17 @@ def _curvature_arrays(pos_x_m: np.ndarray, pos_y_m: np.ndarray) -> tuple[np.ndar
         return curvature_inv_m, normalized_curvature, roughness
 
     p0, p1, p2 = clean_path[:-2], clean_path[1:-1], clean_path[2:]
-    d01 = np.linalg.norm(p0 - p1, axis=1)
-    d12 = np.linalg.norm(p1 - p2, axis=1)
     d20 = np.linalg.norm(p2 - p0, axis=1)
     v1 = p1 - p0
     v2 = p2 - p0
     triangle_area = np.abs(v1[:, 0] * v2[:, 1] - v1[:, 1] * v2[:, 0]) / 2.0
-    divisor = d01 * d12 * d20
     with np.errstate(divide="ignore", invalid="ignore"):
-        clean_curvature = np.where(divisor == 0.0, 0.0, 4.0 * triangle_area / divisor)
         clean_roughness = np.where(d20 == 0.0, 0.0, 2.0 * triangle_area / np.square(d20))
     middle_samples = np.flatnonzero(keep)[1:-1]
-    curvature_inv_m[middle_samples] = clean_curvature
-    normalized_curvature[middle_samples] = clean_curvature * (d01 + d12)
     roughness[middle_samples] = clean_roughness
+    curvature_samples, curvature, normalized = _spaced_moving_curvature(t_ns, path_2d)
+    curvature_inv_m[curvature_samples] = curvature
+    normalized_curvature[curvature_samples] = normalized
     return curvature_inv_m, normalized_curvature, roughness
 
 
@@ -172,7 +197,7 @@ def _build_geometry(
     step_length_m = _nan_array(sample_count)
     if sample_count >= 2:
         step_length_m[1:] = np.hypot(np.diff(pos_x_m), np.diff(pos_y_m))
-    curvature_inv_m, normalized_curvature, roughness = _curvature_arrays(pos_x_m, pos_y_m)
+    curvature_inv_m, normalized_curvature, roughness = _curvature_arrays(t_ns, pos_x_m, pos_y_m)
 
     path_length_m = float(np.nansum(step_length_m)) if sample_count > 0 else None
     angle_over_length_rad_m = None
