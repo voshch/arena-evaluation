@@ -863,6 +863,7 @@ class ScopedEvaluator:
             robot_tracks=robot_tracks,
             outcome_state=episode.outcome_state,
             integrity=integrity if isinstance(integrity, (list, tuple)) else (),
+            semantic_snapshot=episode.semantic_snapshot,
         )
         row: dict[str, object] = {
             "run_id": run_id,

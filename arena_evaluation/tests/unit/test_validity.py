@@ -54,3 +54,32 @@ def test_a_short_track_has_no_teleport() -> None:
 def test_an_undeclared_reason_is_refused() -> None:
     with pytest.raises(ValueError, match="unknown invalid_episode reason"):
         invalid_episode("not_declared")
+
+
+def _elevator_arrival(t_ns: int, env_id: str = "env_0") -> pl.DataFrame:
+    return pl.DataFrame(
+        {
+            "t_ns": [t_ns - NS_PER_TICK, t_ns],
+            "env_id": [env_id, env_id],
+            "entity_name": [f"{env_id}/elevator_top/1"] * 2,
+            "kind": ["elevator", "elevator"],
+            "field_name": ["just_arrived", "just_arrived"],
+            "value_bool": [False, True],
+        }
+    )
+
+
+def _level_change(env_id: str = "env_0") -> pl.DataFrame:
+    return _tracks([10.0, 10.0, 10.0, 10.0], [-1.5, -1.5, -40.6, -40.6]).with_columns(env_id=pl.lit(env_id))
+
+
+def test_a_recorded_elevator_arrival_makes_the_level_change_no_teleport() -> None:
+    assert episode_validity(robot_tracks=_level_change(), outcome_state=RANKABLE_OUTCOME, integrity=(), semantic_snapshot=_elevator_arrival(2 * NS_PER_TICK)) == (True, None)
+
+
+def test_a_jump_away_from_an_arrival_or_in_another_env_stays_a_teleport() -> None:
+    teleport = invalid_episode("pose_teleport")
+
+    assert episode_validity(robot_tracks=_level_change(), outcome_state=RANKABLE_OUTCOME, integrity=())[1] == teleport
+    assert episode_validity(robot_tracks=_level_change(), outcome_state=RANKABLE_OUTCOME, integrity=(), semantic_snapshot=_elevator_arrival(60 * 10 * NS_PER_TICK))[1] == teleport
+    assert episode_validity(robot_tracks=_level_change(), outcome_state=RANKABLE_OUTCOME, integrity=(), semantic_snapshot=_elevator_arrival(2 * NS_PER_TICK, "env_1"))[1] == teleport
