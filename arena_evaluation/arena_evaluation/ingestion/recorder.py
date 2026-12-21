@@ -37,7 +37,7 @@ from arena_evaluation.storage.schemas import caps_snapshot_path
 from . import tf_cdr
 from .episode_writer import EpisodeWriter
 from .metadata import IngestionMetadata
-from .topics import DEFAULT_THROTTLE_RATE_HZ
+from .topics import DEFAULT_THROTTLE_RATE_HZ, RecordingMode, parse_recording_mode
 
 if TYPE_CHECKING:
     from arena_evaluation_msgs.srv import RecordEpisode
@@ -222,6 +222,9 @@ class _NodeKwargs(TypedDict, total=False):
 
 
 class _RecorderConfig(TypedDict, total=False):
+    record_mode: RecordingMode
+    mcap_on_failure: bool
+    mcap_topics: list[str]
     record_rates_hz: dict[str, float]
     tf_frames: list[tuple[str, float]]
     optional_topics: list[str]
@@ -277,6 +280,11 @@ _RECORDER_PARAMS = (
         "data_recorder_autoprefix",
         "",
         description="Run id chosen for an automatic run directory (empty = generated at start).",
+    ),
+    Param[str](
+        "record.mode",
+        "",
+        description="Recording mode override: parquet, hybrid, or mcap (empty = data_recorder_config.yaml).",
     ),
 )
 
@@ -348,6 +356,24 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
         self.config = self.read_config()
         self.record_rates_hz = self.config.get("record_rates_hz", {})
         self.tf_frames = [(re.compile(pattern), float(ms)) for pattern, ms in self.config.get("tf_frames", [])]
+        mode_override = str(handles["record.mode"].value or "").strip()
+        resolved_mode = parse_recording_mode(mode_override) if mode_override else self.config.get("record_mode", RecordingMode.PARQUET)
+        mcap_on_failure_handle = declare(
+            self,
+            Param[bool](
+                "record.mcap_on_failure",
+                bool(self.config.get("mcap_on_failure", False)),
+                description="Spool raw CDR to a pending MCAP and keep it only on FAILED/FATAL episodes.",
+            ),
+        )
+        EpisodeWriter.__init__(
+            self,
+            self.base_dir,
+            mode=resolved_mode,
+            mcap_topics=self.config.get("mcap_topics", ()),
+            mcap_on_failure=bool(mcap_on_failure_handle.value),
+            environment=env_namespace.rsplit("/", 1)[0] or None,
+        )
 
         self._log_info(f"Recorder ready. Episodes root: {self.episodes_root}")
         self._log_info(f"planner={self.planner!r} stage={self.stage!r} map={self.map_name!r} benchmark_id={self.benchmark_id!r}")
@@ -512,7 +538,7 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
     def _open_episode_writer(self, episode_id: int) -> None:
         """Open the writer of the current episode directory and note the episode as recorded once it is open."""
         self._open_writer()
-        if self.writer is not None:
+        if self._episode_open():
             self._opened_episodes.add(episode_id)
 
     def _setup_subscriptions(self):
@@ -1175,6 +1201,7 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
 
             self.current_metadata.task_generator_episode_id = int(msg.episode_id)
             if int(msg.outcome_state) in _TERMINAL_OUTCOMES:
+                self.current_outcome_state = int(msg.outcome_state)
                 self.current_metadata.outcome_state = int(msg.outcome_state)
                 self.current_metadata.outcome_info = str(msg.outcome_info)
             self.current_metadata.integrity = list(msg.integrity)
@@ -1213,8 +1240,12 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
         if "record_frequencies" in config:
             raise ValueError("data_recorder_config.yaml still sets record_frequencies, which the recorder no longer reads: replace it with record_rates_hz (exact topic name -> rate in Hz, 0 = unthrottled) and rebuild arena_evaluation so the installed share copy is refreshed")
         return {
+            "record_mode": parse_recording_mode(config.get("record_mode", RecordingMode.PARQUET)),
+            "mcap_on_failure": bool(config.get("mcap_on_failure", False)),
+            "mcap_topics": list(config.get("mcap_topics") or []),
             "record_rates_hz": _checked_rates(config.get("record_rates_hz") or {}),
             "tf_frames": list(config.get("tf_frames") or []),
+            "optional_topics": list(config.get("optional_topics") or []),
         }
 
     def finalize(self):

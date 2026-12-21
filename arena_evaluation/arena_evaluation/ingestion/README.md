@@ -115,6 +115,33 @@ package worlds. The recorder copies no scenario directories: the edge-case prove
 When the recorder first sees a robot in the `RobotFleet` state, and again when its fleet params change, it resolves the instance's effective caps from the model and the params (`arena_robots.fleet.instance_caps`) and writes the snapshot to
 `<run_dir>/robots/<robot ns, / as _>/caps_snapshot.yaml`: `format: arena-caps/1`, `model`, `request`, `effective`, `provenance` and `hash`. The snapshot hash is checked against the `caps:hash` the runtime put into the fleet params, a mismatch logs a warning and adds `runtime_hash` to the file. A fleet entry without `caps:hash` is recorded without the check, a model that does not resolve logs a warning and has no snapshot. The controller topics (`body.cmd_vel_topic`, `body.odom_topic`) are subscribed from it, and the processing pipeline reads it back into `RobotParams`, see the [storage README](../storage/README.md).
 
+### Recording Modes & Recommended Launch Modes
+
+Configured in `config/data_recorder_config.yaml` and overridable with period-namespaced ROS parameters (`record.mode`, `record.mcap_on_failure`):
+
+| Use Case | Recommended Mode / Launch Flags | What Gets Written |
+|---|---|---|
+| Normal bulk benchmarks (default) | `record.mode:=parquet` | Strict flattened `*.parquet` + `episode_NNN.yaml` (>90% smaller, zero extraction pass). Raw `scan`/`lidar` rays are dropped after `robot_scan_summary` scalar reduction. |
+| Large runs catching rare failures | `record.mode:=parquet record.mcap_on_failure:=true` | Flattened `*.parquet` for every episode; spools raw CDR to `episode_NNN.pending/` (Zstd `Fast`), promoted to `episode_NNN.mcap` on `FAILED`/`FATAL` and deleted on `SUCCESS`/`SKIPPED`. |
+| Developing/adding new or undeclared message types, or needing raw LiDAR rays | `record.mode:=hybrid` with `mcap_topics: [scan, ...]` in `data_recorder_config.yaml` | Flattened `*.parquet` for declared topics + `episode_NNN.mcap` sidecar strictly for `mcap_topics`. If `record.mcap_on_failure:=true` is also set, a failed episode promotes its full spool to `episode_NNN_failure.mcap` without overwriting the opted-in sidecar. |
+| Debugging, video/Blender renders, or schema overhaul | `record.mode:=mcap` | Full lossless `episode_NNN.mcap` + `episode_NNN.yaml` without live Parquet tables. |
+
+```bash
+# Default parquet benchmark run
+arena launch sim:=flatsim task.robots:=random record.dir:=data \
+    world:=map_empty robot:=jackal
+
+# Parquet run that keeps full MCAP only for failed/fatal episodes
+arena launch sim:=flatsim task.robots:=random record.dir:=data \
+    world:=map_empty robot:=jackal record.mode:=parquet record.mcap_on_failure:=true
+
+# Full lossless MCAP run
+arena launch sim:=flatsim task.robots:=random record.dir:=data \
+    world:=map_empty robot:=jackal record.mode:=mcap
+```
+
+`config/mcap_writer_options.yaml` uses Zstd `Fast` compression to avoid burning sim CPU on raw CDR buffers.
+
 ### Recorded Topics
 
 All topics use simulation time from `/clock`. Messages that arrive before the first `/clock` tick are held and
@@ -127,7 +154,7 @@ the held messages of non-latched topics predate it and are dropped.
 | `/{ns}/scan`, `/{ns}/lidar` | `sensor_msgs/LaserScan` | 10 Hz |
 | `/{ns}/{robot}_velocity_controller/odom` | `nav_msgs/Odometry` | 50 Hz |
 | `/{ns}/joint_states` | `sensor_msgs/JointState` | 20 Hz |
-| `/{ns}/plan` | `nav_msgs/Path` | unthrottled |
+| `/{ns}/plan` | `nav_msgs/Path` | 2 Hz |
 | `/{ns}/collision_events` | `arena_robots_msgs/CollisionEvents` | unthrottled |
 | `/{parent_ns}/goal_pose` | `geometry_msgs/PoseStamped` | unthrottled |
 | `/{parent_ns}/initialpose` | `geometry_msgs/PoseWithCovarianceStamped` | unthrottled, one env subscription |
@@ -246,7 +273,7 @@ record_rates_hz:
   /env_0/jackal/scan: 5.0  # exact topic name override
 ```
 
-`record_rates_hz` maps the exact topic name the recorder subscribes to a rate in Hz; a name that is not an exact key keeps the rate of its `TopicDefinition` (`scan`/`lidar` 10 Hz, `odom` 50 Hz, `joint_states`/`peds`/`tf` 20 Hz, `power`/`energy`/`acoustics` 10 Hz, default 20 Hz). A rate of `0` and a topic whose `TopicDefinition` is `throttled=False` are unthrottled, as are the latched and event-driven topics. The former millisecond `record_frequencies` key with substring keys is refused by the loader with an error naming `record_rates_hz`.
+`record_rates_hz` maps the exact topic name the recorder subscribes to a rate in Hz; a name that is not an exact key keeps the rate of its `TopicDefinition` (`scan`/`lidar` 10 Hz, `plan` 2 Hz, `odom` 50 Hz, `joint_states`/`peds`/`tf` 20 Hz, `power`/`energy`/`acoustics` 10 Hz, default 20 Hz). A rate of `0` and a topic whose `TopicDefinition` is `throttled=False` are unthrottled, as are the latched and event-driven topics. The former millisecond `record_frequencies` key with substring keys is refused by the loader with an error naming `record_rates_hz`.
 
 A throttled stream keeps its configured rate on average: each sample that passes makes the next one due an interval after the previous due time, never at the same stamp, so a stream stamped on the coarse `/clock` is not halved, and a gap in the stream is not made up for. `/tf` is gated the same way per frame pair.
 

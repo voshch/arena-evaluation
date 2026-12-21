@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import dataclasses
+from enum import StrEnum
 from typing import TYPE_CHECKING, Final
 
 if TYPE_CHECKING:
@@ -8,6 +9,26 @@ if TYPE_CHECKING:
 
 DEFAULT_THROTTLE_RATE_HZ: Final[float] = 20.0
 SENSOR_THROTTLE_RATE_HZ: Final[float] = 10.0
+PLAN_THROTTLE_RATE_HZ: Final[float] = 2.0
+
+
+class RecordingMode(StrEnum):
+    """Recording output mode for episode telemetry."""
+
+    PARQUET = "parquet"
+    HYBRID = "hybrid"
+    MCAP = "mcap"
+
+
+def parse_recording_mode(value: str | RecordingMode) -> RecordingMode:
+    """Validate and return a RecordingMode, raising ValueError for unsupported names."""
+    if isinstance(value, RecordingMode):
+        return value
+    try:
+        return RecordingMode(value.strip().lower())
+    except ValueError as error:
+        valid = ", ".join(mode.value for mode in RecordingMode)
+        raise ValueError(f"Unsupported recording mode {value!r}; expected one of: {valid}") from error
 
 
 @dataclasses.dataclass
@@ -61,7 +82,12 @@ def get_topics(namespace: str, parent_namespace: str = "") -> dict[str, TopicDef
             throttle_rate_hz=SENSOR_THROTTLE_RATE_HZ,
         ),
         "joint_states": TopicDefinition(f"{ns}/joint_states", JointState, throttled=True),
-        "plan": TopicDefinition(f"{ns}/plan", Path, throttled=False),
+        "plan": TopicDefinition(
+            f"{ns}/plan",
+            Path,
+            throttled=True,
+            throttle_rate_hz=PLAN_THROTTLE_RATE_HZ,
+        ),
         "goal_pose": TopicDefinition(f"{ns}/goal_pose", PoseStamped, throttled=False),
         "task_pose": TopicDefinition(f"{ns}/task_pose", PoseStamped, throttled=False),
         "initialpose": TopicDefinition(f"{p_ns}/initialpose", PoseWithCovarianceStamped, throttled=False),

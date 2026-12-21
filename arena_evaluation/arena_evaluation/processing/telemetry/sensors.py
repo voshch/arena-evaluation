@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import struct
+from collections.abc import Sequence
 from typing import TYPE_CHECKING
+
+import numpy as np
 
 from arena_evaluation.processing.telemetry.messages import Envelope, robot_row, stamp_ns, value_at
 from arena_evaluation.processing.telemetry.writer import TableSink
@@ -12,6 +16,47 @@ if TYPE_CHECKING:
     from sensor_msgs.msg import JointState, LaserScan
 
 SCAN_SUMMARY_TABLE = "robot_scan_summary"
+_CDR_LE = b"\x00\x01"
+_CDR_ORIGIN = 4
+_CDR_STAMP_LEN = struct.Struct("<iII")
+_CDR_U32 = struct.Struct("<I")
+_CDR_SCAN_FLOATS = struct.Struct("<7f")
+
+
+def _cdr_aligned(offset: int, size: int) -> int:
+    return offset + (-(offset - _CDR_ORIGIN) % size)
+
+
+def summarize_laser_scan_ranges(
+    ranges: np.ndarray | Sequence[float],
+    range_min: float,
+    range_max: float,
+) -> tuple[float, float, float, float, int]:
+    """Return (scan_min_m, scan_max_m, range_min_m, range_max_m, n_valid_rays) for one scan."""
+    rmin = float(range_min)
+    rmax = float(range_max)
+    arr = np.asarray(ranges, dtype=np.float32)
+    valid = arr[np.isfinite(arr) & (arr >= rmin) & (arr < rmax)]
+    if valid.size == 0:
+        return rmax, rmax, rmin, rmax, 0
+    return float(valid.min()), float(valid.max()), rmin, rmax, int(valid.size)
+
+
+def summarize_laser_scan_cdr(raw: bytes) -> tuple[float, float, float, float, int]:
+    """Summarize a little-endian plain-CDR sensor_msgs/LaserScan without full message deserialization."""
+    if raw[:2] != _CDR_LE:
+        raise ValueError(f"LaserScan encapsulation {raw[:2].hex()} is not little-endian plain CDR")
+    _sec, _nanosec, frame_len = _CDR_STAMP_LEN.unpack_from(raw, _CDR_ORIGIN)
+    offset = _cdr_aligned(_CDR_ORIGIN + _CDR_STAMP_LEN.size + frame_len, 4)
+    _amin, _amax, _ainc, _tinc, _stime, range_min, range_max = _CDR_SCAN_FLOATS.unpack_from(raw, offset)
+    offset += _CDR_SCAN_FLOATS.size
+    (count,) = _CDR_U32.unpack_from(raw, offset)
+    offset += _CDR_U32.size
+    end = offset + count * 4
+    if end > len(raw):
+        raise ValueError(f"LaserScan CDR of {len(raw)} bytes ends inside ranges ({count} floats)")
+    ranges = np.frombuffer(raw, dtype="<f4", count=count, offset=offset)
+    return summarize_laser_scan_ranges(ranges, range_min, range_max)
 
 
 class ScanRecorder:
@@ -21,19 +66,47 @@ class ScanRecorder:
         self._sink = sink
 
     def record(self, envelope: Envelope[LaserScan]) -> None:
+        if envelope.ref is None:
+            raise ValueError("ScanRecorder.record requires an envelope with a RobotRef")
         scan = envelope.body
-        out_of_range = float(scan.range_max)
-        valid = [float(distance) for distance in scan.ranges if scan.range_min <= distance < scan.range_max]
+        summary = summarize_laser_scan_ranges(
+            scan.ranges,
+            float(scan.range_min),
+            float(scan.range_max),
+        )
+        self._append_summary(
+            t_ns=envelope.t_ns,
+            env_id=envelope.ref.env_id,
+            robot_id=envelope.ref.robot_id,
+            summary=summary,
+        )
+
+    def record_cdr(self, *, t_ns: int, env_id: str, robot_id: str, raw: bytes) -> None:
+        """Write one robot_scan_summary row directly from raw little-endian plain-CDR bytes."""
+        summary = summarize_laser_scan_cdr(raw)
+        self._append_summary(t_ns=t_ns, env_id=env_id, robot_id=robot_id, summary=summary)
+
+    def _append_summary(
+        self,
+        *,
+        t_ns: int,
+        env_id: str,
+        robot_id: str,
+        summary: tuple[float, float, float, float, int],
+    ) -> None:
+        scan_min_m, scan_max_m, range_min_m, range_max_m, n_valid_rays = summary
         self._sink.append(
             SCAN_SUMMARY_TABLE,
-            robot_row(
-                envelope,
-                scan_min_m=min(valid, default=out_of_range),
-                scan_max_m=max(valid, default=out_of_range),
-                range_min_m=float(scan.range_min),
-                range_max_m=out_of_range,
-                n_valid_rays=len(valid),
-            ),
+            {
+                "t_ns": t_ns,
+                "env_id": env_id,
+                "robot_id": robot_id,
+                "scan_min_m": scan_min_m,
+                "scan_max_m": scan_max_m,
+                "range_min_m": range_min_m,
+                "range_max_m": range_max_m,
+                "n_valid_rays": n_valid_rays,
+            },
         )
 
 

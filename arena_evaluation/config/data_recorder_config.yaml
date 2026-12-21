@@ -1,6 +1,13 @@
 max_episodes: 1000 # terminates simulation upon reaching xth episode
 max_time: 12000 # terminates simulation after x seconds
 
+# Recording mode: parquet (default), hybrid (parquet + opted-in mcap_topics), or mcap (full lossless).
+record_mode: parquet
+# When true, spool raw CDR to <episode>.pending.mcap and keep it only on FAILED/FATAL.
+mcap_on_failure: false
+# Topic keys or full topic names written raw to <episode>.mcap in hybrid mode.
+mcap_topics: []
+
 # Per-topic throttle rates in Hz, keyed by the exact topic name subscribed
 # (for example "/env_0/jackal/scan"). A topic absent here keeps the rate of its
 # TopicDefinition; 0 means unthrottled. The former record_frequencies key
