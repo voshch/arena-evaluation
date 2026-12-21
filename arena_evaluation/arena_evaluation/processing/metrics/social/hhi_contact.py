@@ -13,6 +13,7 @@ from arena_evaluation.processing.metrics.base import (
     Direction,
 )
 from arena_evaluation.processing.pedestrian_frames import pedestrians_at
+from arena_evaluation.processing.pose_segments import teleport_free
 from arena_evaluation.storage.registry import Metric, MetricScope, define_metric
 from arena_evaluation.storage.registry.series import SeriesHhiContact
 from arena_evaluation.storage.schemas import AlignedEpisodeBundle
@@ -155,6 +156,7 @@ def smoothed_speed(t_s: np.ndarray, x: np.ndarray, y: np.ndarray, window_s: floa
     n = len(t_s)
     if n < 2:
         return np.zeros(n)
+    x, y = teleport_free(t_s * 1e9, x, y)
     step_s = np.diff(t_s)
     with np.errstate(divide="ignore", invalid="ignore"):
         speed = np.where(step_s > 0.0, np.hypot(np.diff(x), np.diff(y)) / step_s, 0.0)

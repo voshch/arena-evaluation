@@ -41,6 +41,7 @@ def _other_robot_task_poses() -> pl.DataFrame:
     return pl.DataFrame(
         {
             "t_ns": [i * NS_PER_S for i in range(SAMPLES)],
+            "stamp_ns": [i * NS_PER_S for i in range(SAMPLES)],
             "pos_x": [OTHER_ROBOT_X_M] * SAMPLES,
             "pos_y": [OTHER_ROBOT_Y_M] * SAMPLES,
             "radius_m": [ROBOT_RADIUS_M] * SAMPLES,

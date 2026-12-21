@@ -133,6 +133,8 @@ Every robot-scope calculation reads the aligned episode frame, which is the robo
 track for the whole episode window. A teleport therefore no longer cuts the track to its
 longest single-floor segment; the episode frame carries the recorded pose source
 (`robot_tracks.pose_source`, `tf_gt`).
+Path length, speed and every metric derived from them leave out a teleport step, such as an
+elevator ride (`pose_segments.teleport_free`).
 
 ### `mechanism` component
 

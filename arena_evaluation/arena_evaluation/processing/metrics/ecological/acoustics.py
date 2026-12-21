@@ -25,6 +25,7 @@ from arena_evaluation.processing.metrics.base import (
     Direction,
     ScopeSlice,
 )
+from arena_evaluation.processing.pose_segments import teleport_free
 from arena_evaluation.storage.registry import Metric, MetricScope, define_metric
 from arena_evaluation.storage.schemas import AlignedEpisodeBundle
 
@@ -217,8 +218,9 @@ class AcousticsCalculator(BaseMetricCalculator):
         )
         if len(frame) < 2:
             return None
-        steps = (pl.col("x").diff().pow(2) + pl.col("y").diff().pow(2)).sqrt().alias("step_m")
-        return float(frame.select(steps).get_column("step_m").drop_nulls().sum())
+        x, y = teleport_free(*(frame[name].to_numpy() for name in ("t_ns", "x", "y")))
+        steps = pl.DataFrame({"x": x, "y": y}).select((pl.col("x").diff().pow(2) + pl.col("y").diff().pow(2)).sqrt().alias("step_m"))
+        return float(steps.get_column("step_m").drop_nulls().sum())
 
     @staticmethod
     def _median_filter_3(signal: np.ndarray) -> np.ndarray:

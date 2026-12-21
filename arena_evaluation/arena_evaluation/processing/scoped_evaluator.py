@@ -37,6 +37,7 @@ from arena_evaluation.processing.metrics.social.interaction_common import (
     resolve_robot_trajectory,
 )
 from arena_evaluation.processing.outcome import outcome_verdict
+from arena_evaluation.processing.pose_segments import teleport_free
 from arena_evaluation.processing.validity import episode_validity
 from arena_evaluation.processing.windows import (
     ACTOR_PEDESTRIAN,
@@ -835,16 +836,18 @@ class ScopedEvaluator:
         task_poses = episode.fleet.get(actor_id)
         if task_poses is None or len(task_poses) < 2:
             return pedestrian_tracks.head(0) if not pedestrian_tracks.is_empty() else pl.DataFrame(schema=_ACTOR_TRACK_SCHEMA)
-        previous_s = pl.col("t_ns").diff().cast(pl.Float64) / 1e9
+        previous_s = pl.col("stamp_ns").diff().cast(pl.Float64) / 1e9
         dt_s = pl.when(previous_s > 0.0).then(previous_s).otherwise(None)
-        return task_poses.sort("t_ns").select(
+        poses = task_poses.sort("t_ns")
+        driven_x, driven_y = (pl.lit(pl.Series(values)) for values in teleport_free(*(poses[name].cast(pl.Float64).to_numpy() for name in ("stamp_ns", "pos_x", "pos_y"))))
+        return poses.select(
             "t_ns",
             ped_id=pl.lit(actor_id),
             ped_name=pl.lit(actor_id),
             x=pl.col("pos_x").cast(pl.Float64),
             y=pl.col("pos_y").cast(pl.Float64),
-            vx=pl.col("pos_x").diff() / dt_s,
-            vy=pl.col("pos_y").diff() / dt_s,
+            vx=driven_x.diff() / dt_s,
+            vy=driven_y.diff() / dt_s,
             radius_m=pl.col("radius_m").cast(pl.Float64),
             desired_speed=pl.lit(None, dtype=pl.Float64),
         )

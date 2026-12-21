@@ -16,6 +16,7 @@ from arena_evaluation.processing.metrics.common.alignment import (
     TRACK_ALIGN_TOLERANCE_NS,
     asof_join,
 )
+from arena_evaluation.processing.pose_segments import teleport_free
 from arena_evaluation.storage.registry import MetricScope, define_metric
 from arena_evaluation.storage.registry.series import SeriesCharacterization
 from arena_evaluation.storage.schemas import AlignedEpisodeBundle
@@ -247,7 +248,7 @@ class CharacterizationCalculator(BaseMetricCalculator):
         return out, phase_coverage
 
     def _ground_truth_xy(self, episode: AlignedEpisodeBundle, sample_times_ns: pl.Series) -> tuple[pl.Series, pl.Series]:
-        """Map-frame ground-truth x/y at ``sample_times_ns`` from the native /tf robot_tracks table, nulls without ground truth."""
+        """Ground-truth x/y at ``sample_times_ns`` from the native /tf robot_tracks table without teleport steps, nulls without ground truth."""
         empty = pl.Series("_gt_x", [None] * len(sample_times_ns), dtype=pl.Float64)
         tracks = self.native_topics(episode).get("robot_tracks")
         if tracks is None or tracks.is_empty():
@@ -265,6 +266,8 @@ class CharacterizationCalculator(BaseMetricCalculator):
             .drop_nulls()
             .sort("t_ns")
         )
+        driven_x, driven_y = teleport_free(*(reference[name].to_numpy() for name in ("t_ns", "_gt_x", "_gt_y")))
+        reference = reference.with_columns(_gt_x=pl.Series(driven_x), _gt_y=pl.Series(driven_y))
         query = pl.DataFrame({"t_ns": sample_times_ns.cast(pl.Int64)})
         joined = asof_join(query, reference, tolerance_ns=TRACK_ALIGN_TOLERANCE_NS)
         return joined["_gt_x"], joined["_gt_y"]

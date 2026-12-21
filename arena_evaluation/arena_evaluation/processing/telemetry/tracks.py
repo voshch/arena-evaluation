@@ -11,6 +11,7 @@ import numpy as np
 from geometry_msgs.msg import TransformStamped, Twist, TwistStamped
 from nav_msgs.msg import Odometry
 
+from arena_evaluation.processing.pose_segments import teleport_free
 from arena_evaluation.processing.telemetry.messages import (
     NS_PER_SECOND,
     Envelope,
@@ -209,7 +210,7 @@ def _ground_truth_track(samples: list[tuple[int, Pose3]]) -> _Track:
     y = np.array([pose.y for pose in poses], dtype=np.float64)
     z = np.array([pose.z for pose in poses], dtype=np.float64)
     yaw = np.array([pose.yaw for pose in poses], dtype=np.float64)
-    vx, vy, vz, omega_z = _gradients(stamps, x, y, z, np.unwrap(yaw))
+    vx, vy, vz, omega_z = _gradients(stamps, *teleport_free(stamps, x, y, z, np.unwrap(yaw)))
     return _Track(stamps, x, y, z, yaw, vx, vy, vz, omega_z)
 
 
@@ -224,8 +225,10 @@ def _gradients(stamps: np.ndarray, *series: np.ndarray) -> list[np.ndarray]:
 def _drift_errors(stamps: np.ndarray, x: np.ndarray, y: np.ndarray, track: _Track) -> list[float]:
     """Distance between odometry and ground-truth displacements, each measured from its first sample."""
     truth = np.clip(np.searchsorted(track.t_ns, stamps, side="right") - 1, 0, len(track.t_ns) - 1)
+    truth_x, truth_y = teleport_free(track.t_ns, track.x, track.y)
+    x, y = teleport_free(stamps, x, y)
     odometry_dx = x - x[0]
     odometry_dy = y - y[0]
-    truth_dx = track.x[truth] - track.x[0]
-    truth_dy = track.y[truth] - track.y[0]
+    truth_dx = truth_x[truth] - truth_x[0]
+    truth_dy = truth_y[truth] - truth_y[0]
     return np.hypot(odometry_dx - truth_dx, odometry_dy - truth_dy).tolist()

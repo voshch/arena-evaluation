@@ -13,6 +13,7 @@ from arena_evaluation.processing.metrics.common.alignment import interpolate_val
 from arena_evaluation.processing.metrics.ecological.condition_metrics import (
     load_zone_geometry,
 )
+from arena_evaluation.processing.pose_segments import teleport_free
 from arena_evaluation.storage.exceptions import MetricInputError
 from arena_evaluation.storage.registry import MetricScope, define_metric
 from arena_evaluation.storage.schemas import AlignedEpisodeBundle
@@ -161,7 +162,8 @@ class SidewalkMetricsCalculator(BaseMetricCalculator):
         hit = np.flatnonzero(reached)
         end = int(hit[0]) + 1 if len(hit) else len(grid)
 
-        step = np.hypot(np.diff(gx), np.diff(gy))
+        driven_x, driven_y = teleport_free(time_ns, x, y)
+        step = np.hypot(np.diff(interpolate_values(t, driven_x, grid)), np.diff(interpolate_values(t, driven_y, grid)))
         speed = np.append(step, step[-1]) * SAMPLE_HZ
         path_m = float(step[: end - 1].sum())
         duration_s = (end - 1) / SAMPLE_HZ

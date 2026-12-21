@@ -14,6 +14,7 @@ from arena_evaluation.processing.metrics.base import (
     ScopeSlice,
 )
 from arena_evaluation.processing.metrics.common.series import null_float_series
+from arena_evaluation.processing.pose_segments import teleport_free
 from arena_evaluation.storage.registry import MetricScope, define_metric
 from arena_evaluation.storage.registry.series import SeriesPathMetrics
 from arena_evaluation.storage.schemas import AlignedEpisodeBundle
@@ -193,6 +194,8 @@ def _build_geometry(
     odom_yaw_rad: np.ndarray,
 ) -> _PathGeometry:
     """Per-sample path arrays and their scalar aggregates, None wherever the geometry is undefined."""
+    recorded_x_m, recorded_y_m = pos_x_m, pos_y_m
+    pos_x_m, pos_y_m, turned_rad = teleport_free(t_ns, pos_x_m, pos_y_m, yaw_rad)
     sample_count = len(pos_x_m)
     step_length_m = _nan_array(sample_count)
     if sample_count >= 2:
@@ -202,14 +205,14 @@ def _build_geometry(
     path_length_m = float(np.nansum(step_length_m)) if sample_count > 0 else None
     angle_over_length_rad_m = None
     if sample_count >= 2 and path_length_m is not None and path_length_m > 0.0:
-        turn_rad = _angle_difference_rad(yaw_rad[:-1], yaw_rad[1:])
+        turn_rad = _angle_difference_rad(turned_rad[:-1], turned_rad[1:])
         angle_over_length_rad_m = float(np.abs(np.sum(turn_rad)) / path_length_m)
     curvature_mean_inv_m, curvature_max_inv_m = _mean_max(curvature_inv_m)
     roughness_mean, roughness_max = _mean_max(roughness)
     return _PathGeometry(
         t_ns=t_ns,
-        pos_x_m=pos_x_m,
-        pos_y_m=pos_y_m,
+        pos_x_m=recorded_x_m,
+        pos_y_m=recorded_y_m,
         yaw_rad=yaw_rad,
         odom_x_m=odom_x_m,
         odom_y_m=odom_y_m,

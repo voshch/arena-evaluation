@@ -60,6 +60,20 @@ def teleport_jumps(
     return _drop_exempt(np.flatnonzero(teleport), exempt_ns, exempt_t_ns, len(x))
 
 
+def teleport_free(t_ns: np.ndarray, x: np.ndarray, y: np.ndarray, *others: np.ndarray) -> tuple[np.ndarray, ...]:
+    """The position track and every other series with their step at each teleport taken out, so only driven motion is left."""
+    series = (x, y, *others)
+    jumps = teleport_jumps(x, y, t_ns)
+    if len(jumps) == 0:
+        return series
+    taken_out = []
+    for values in series:
+        shift = np.zeros(len(values), dtype=np.float64)
+        shift[jumps + 1] = np.diff(np.asarray(values, dtype=np.float64))[jumps]
+        taken_out.append(values - np.cumsum(shift))
+    return tuple(taken_out)
+
+
 def consistent_segment(
     x: np.ndarray,
     y: np.ndarray,

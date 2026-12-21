@@ -73,7 +73,8 @@ def _poses(end_s: float, stop_x: float, step_s: float = 0.5) -> pl.DataFrame:
     """The robot waits 4 s at the start, then drives east at 1 m/s and holds at `stop_x`."""
     t = np.arange(0.0, end_s + 1e-9, step_s)
     x = np.minimum(START[0] + np.maximum(t - WAIT_S, 0.0), stop_x)
-    return pl.DataFrame({"t_ns": (t * S).astype(np.int64), "pos_x": x, "pos_y": np.full_like(t, START[1]), "yaw": np.zeros_like(t)})
+    stamps = (t * S).astype(np.int64)
+    return pl.DataFrame({"t_ns": stamps, "stamp_ns": stamps, "pos_x": x, "pos_y": np.full_like(t, START[1]), "yaw": np.zeros_like(t)})
 
 
 def _snapshot(met_s: float | None) -> pl.DataFrame:
@@ -371,3 +372,11 @@ def test_the_reader_files_each_robots_search_state_messages(tmp_path: pathlib.Pa
     assert jackal["t_ns"].to_list() == [2 * S, 5 * S]
     assert json.loads(jackal["state"][-1]) == totals
     assert json.loads(bundles["env_0_burger_0"].robot_hearing_search_state.collect()["state"][0]) == {"stops": 9}
+
+
+def test_stopped_time_runs_on_the_pose_stamps_across_a_recording_gap() -> None:
+    poses = _poses(20.0, stop_x=START[0] + 10.0).filter((pl.col("stamp_ns") <= 8 * S) | (pl.col("stamp_ns") >= 14 * S))
+    early_log_ns = pl.when(pl.col("stamp_ns") == 14 * S).then(8 * S + S // 20).otherwise(pl.col("t_ns"))
+    out = _score(_episode(poses.with_columns(t_ns=early_log_ns), met_s=20.0))
+    assert out["search_stopped_s"] == pytest.approx(WAIT_S + 6.0)
+    assert out["search_driving_s"] == pytest.approx(10.0)
