@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import json
 import logging
+import os
 import pathlib
 import subprocess
 import types
@@ -14,6 +15,7 @@ from rcl_interfaces.msg import Parameter as MsgParameter
 from rcl_interfaces.msg import ParameterType, ParameterValue
 
 from arena_evaluation.benchmark.state import (
+    capture_git_sha,
     Manifest,
     ProgressLog,
     RunDir,
@@ -177,6 +179,23 @@ def _init_git_repo(repo: pathlib.Path) -> str:
         capture_output=True,
         text=True,
     ).stdout.strip()
+
+
+def test_capture_git_sha_leaves_an_index_that_needs_a_refresh_unwritten(tmp_path: pathlib.Path) -> None:
+    sha = _init_git_repo(tmp_path)
+    os.utime(tmp_path / "file.txt", (978307200, 978307200))
+    index = (tmp_path / ".git" / "index").read_bytes()
+
+    assert capture_git_sha(tmp_path) == (sha, False)
+    assert (tmp_path / ".git" / "index").read_bytes() == index
+    assert not (tmp_path / ".git" / "index.lock").exists()
+
+
+def test_capture_git_sha_reports_an_edited_tree_dirty(tmp_path: pathlib.Path) -> None:
+    sha = _init_git_repo(tmp_path)
+    (tmp_path / "file.txt").write_text("v2\n")
+
+    assert capture_git_sha(tmp_path) == (sha, True)
 
 
 # Manifest round trip

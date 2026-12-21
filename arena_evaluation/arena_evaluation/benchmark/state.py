@@ -72,6 +72,7 @@ def find_most_recent_resumable(data_root: pathlib.Path) -> str | None:
 
 
 def capture_git_sha(workspace: pathlib.Path) -> tuple[str | None, bool]:
+    """HEAD of the workspace and whether its tree is dirty, taking no lock, dirty when the status does not answer in time."""
     try:
         sha = subprocess.run(
             ["git", "-C", str(workspace), "rev-parse", "HEAD"],
@@ -79,17 +80,20 @@ def capture_git_sha(workspace: pathlib.Path) -> tuple[str | None, bool]:
             text=True,
             timeout=5,
         )
-        if sha.returncode != 0:
-            return None, False
+    except (OSError, subprocess.SubprocessError, RuntimeError, ValueError):
+        return None, False
+    if sha.returncode != 0:
+        return None, False
+    try:
         dirty_out = subprocess.run(
-            ["git", "-C", str(workspace), "status", "--porcelain"],
+            ["git", "--no-optional-locks", "-C", str(workspace), "status", "--porcelain"],
             capture_output=True,
             text=True,
             timeout=5,
         )
-        return sha.stdout.strip(), bool(dirty_out.stdout.strip())
     except (OSError, subprocess.SubprocessError, RuntimeError, ValueError):
-        return None, False
+        return sha.stdout.strip(), True
+    return sha.stdout.strip(), dirty_out.returncode != 0 or bool(dirty_out.stdout.strip())
 
 
 @dataclasses.dataclass
