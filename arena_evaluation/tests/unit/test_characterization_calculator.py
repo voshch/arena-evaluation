@@ -314,3 +314,14 @@ def test_a_slow_command_stream_holds_each_command_until_the_robot_timeout():
 
     assert aligned["linear_x"].null_count() == 4
     assert table["vx_target_mps"].to_list() == [1.0] * 16
+
+
+def test_without_a_command_timeout_commands_keep_the_track_alignment():
+    step_ns = SEC // 20
+    base = pl.DataFrame({"t_ns": [index * step_ns for index in range(16)], "x": [0.05 * index for index in range(16)], "y": [0.0] * 16})
+    commands = pl.DataFrame({"t_ns": [0, 4 * step_ns, 8 * step_ns, 12 * step_ns], "linear_x": [1.0] * 4, "linear_y": [0.0] * 4, "angular_z": [0.0] * 4})
+    aligned = asof_join(base, commands, tolerance_ns=TRACK_ALIGN_TOLERANCE_NS)
+
+    table = _series(CharacterizationCalculator(make_robot_params(model="jackal")), _episode(aligned, topics={"robot_cmd_vel": commands}))
+
+    assert table["vx_target_mps"].to_list() == aligned["linear_x"].to_list()

@@ -127,3 +127,27 @@ def test_the_retired_clock_is_the_t_ns_column_of_the_series_tables():
     """Every 1NF series table already carries the sample clock as ``t_ns``, so ``time`` needs no table of its own."""
     assert "t_ns" in MOTION_SERIES_SCHEMA
     assert "t_ns" in PATH_SERIES_SCHEMA
+
+
+def test_a_goal_without_a_recorded_goal_pose_has_no_time_to_goal():
+    episode = _ground_truth_episode(xs=_LOOP_XS, times_s=_LOOP_TIMES, goal=[])
+    phases = _mission({"goto": [0.0, 0.0, 0.0]}, poses=[[0.0, 0.0, 0.0]])
+
+    results = _calculator().calculate(dataclasses.replace(episode, phases=phases, outcome_state=2), {})
+
+    assert results[f"time_to_goal{NULL_REASON_SUFFIX}"] == "reference_missing"
+
+
+def test_an_episode_without_a_ground_truth_track_has_no_time_to_goal():
+    results = _calculator().calculate(dataclasses.replace(_episode([SEC, 2 * SEC], goal=[1.0, 0.0]), outcome_state=2), {})
+
+    assert results[f"time_to_goal{NULL_REASON_SUFFIX}"] == "topic_missing:robot_tracks"
+
+
+def test_a_goal_no_planner_was_sent_to_is_skipped_on_the_way_to_the_last():
+    episode = _ground_truth_episode(xs=_LOOP_XS, times_s=_LOOP_TIMES, goal=[0.0, 0.0])
+    phases = _mission({"goto": [9.0, 0.0, 0.0], "dispatch": False}, {"goto": [4.5, 0.0, 0.0]}, poses=[[9.0, 0.0, 0.0], [4.5, 0.0, 0.0]])
+
+    results = _calculator().calculate(dataclasses.replace(episode, phases=phases, outcome_state=2), {})
+
+    assert results["time_to_goal"] == 3.0

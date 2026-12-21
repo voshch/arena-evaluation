@@ -66,3 +66,12 @@ def test_a_turn_on_the_spot_adds_no_curvature():
 
     assert out["curvature_max"] == pytest.approx(0.0, abs=0.05)
     assert out["curvature_mean"] == pytest.approx(0.0, abs=0.05)
+
+
+def test_a_robot_that_stays_within_5_cm_has_no_curvature():
+    calculator = PathMetricsCalculator(make_robot_params(robot_radius=0.2))
+
+    out = calculator.calculate(_episode([(0.01 * index, 0.002 * (index % 2), 0.0) for index in range(4)]), {})
+
+    assert out["curvature_max"] is None
+    assert out["curvature_mean"] is None
