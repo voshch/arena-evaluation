@@ -83,3 +83,10 @@ def test_a_jump_away_from_an_arrival_or_in_another_env_stays_a_teleport() -> Non
     assert episode_validity(robot_tracks=_level_change(), outcome_state=RANKABLE_OUTCOME, integrity=())[1] == teleport
     assert episode_validity(robot_tracks=_level_change(), outcome_state=RANKABLE_OUTCOME, integrity=(), semantic_snapshot=_elevator_arrival(60 * 10 * NS_PER_TICK))[1] == teleport
     assert episode_validity(robot_tracks=_level_change(), outcome_state=RANKABLE_OUTCOME, integrity=(), semantic_snapshot=_elevator_arrival(2 * NS_PER_TICK, "env_1"))[1] == teleport
+
+
+def test_a_recording_gap_is_no_teleport_but_the_same_step_in_one_sample_is() -> None:
+    gap = pl.DataFrame({"t_ns": [0, NS_PER_TICK, 93 * NS_PER_TICK, 94 * NS_PER_TICK], "x": [8.57, 8.57, 5.35, 5.35], "y": [8.47, 8.47, 9.08, 9.08]})
+
+    assert teleport_reason(gap) is None
+    assert teleport_reason(_tracks([8.57, 8.57, 5.35, 5.35], [8.47, 8.47, 9.08, 9.08])) == invalid_episode("pose_teleport")

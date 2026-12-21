@@ -8,7 +8,7 @@ from typing import Final
 import numpy as np
 import polars as pl
 
-from arena_evaluation.processing.pose_segments import RIDE_ARRIVAL_TOLERANCE_NS, ride_arrival_times
+from arena_evaluation.processing.pose_segments import MAX_SPEED_MPS, MIN_JUMP_M, RIDE_ARRIVAL_TOLERANCE_NS, ride_arrival_times
 from arena_evaluation.storage.registry import INVALID_EPISODE_REASONS, NullReason
 
 __all__ = [
@@ -19,9 +19,6 @@ __all__ = [
 ]
 
 ROBOT_TRACKS_TOPIC: Final[str] = "robot_tracks"
-
-#: A single-sample ground-truth displacement larger than this is a pose jump, m.
-TELEPORT_STEP_M: Final[float] = 1.0
 
 #: ``arena_runtime_msgs/EpisodeRecord`` terminal states: 2 SUCCESS, 3 FAILED, 4 SKIPPED, 5 FATAL.
 RANKABLE_OUTCOME_STATES: Final[frozenset[int]] = frozenset({2, 3})
@@ -37,7 +34,7 @@ def invalid_episode(why: str) -> str:
 
 
 def teleport_reason(tracks: pl.DataFrame | None, ride_arrivals_ns: np.ndarray | None = None) -> str | None:
-    """``invalid_episode:pose_teleport`` when ground-truth samples jump more than a robot can travel away from a ride arrival."""
+    """``invalid_episode:pose_teleport`` for a jump faster than any robot, away from a ride arrival."""
     if tracks is None or not {"t_ns", "x", "y"} <= set(tracks.columns):
         return None
     rows = tracks.select("t_ns", "x", "y").drop_nulls().sort("t_ns")
@@ -47,7 +44,9 @@ def teleport_reason(tracks: pl.DataFrame | None, ride_arrivals_ns: np.ndarray | 
         np.diff(rows["x"].to_numpy().astype(np.float64)),
         np.diff(rows["y"].to_numpy().astype(np.float64)),
     )
-    jumps = np.flatnonzero(steps_m > TELEPORT_STEP_M)
+    step_s = np.diff(rows["t_ns"].to_numpy().astype(np.float64)) / 1e9
+    speed_mps = np.divide(steps_m, step_s, out=np.full_like(steps_m, np.inf), where=step_s > 0)
+    jumps = np.flatnonzero((steps_m > MIN_JUMP_M) & (speed_mps > MAX_SPEED_MPS))
     if len(jumps) and ride_arrivals_ns is not None and len(ride_arrivals_ns):
         landing_ns = rows["t_ns"].to_numpy().astype(np.int64)[jumps + 1]
         nearest_ns = np.min(np.abs(landing_ns[:, None] - np.asarray(ride_arrivals_ns, dtype=np.int64)[None, :]), axis=1)
