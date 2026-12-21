@@ -17,6 +17,7 @@ from arena_evaluation.processing.metrics.base import (
 )
 from arena_evaluation.processing.metrics.common.alignment import interpolate_values
 from arena_evaluation.processing.metrics.common.series import null_float_series
+from arena_evaluation.processing.pose_segments import teleport_free
 from arena_evaluation.storage.registry import MetricScope, define_metric
 from arena_evaluation.storage.registry.series import SeriesMotionMetrics
 from arena_evaluation.storage.schemas import AlignedEpisodeBundle
@@ -269,7 +270,8 @@ def episode_kinematics(calculator: BaseMetricCalculator, episode: AlignedEpisode
     unique = _unique_track(*track)
     if unique is None:
         return _empty_kinematics()
-    unique_time_ns, unique_x_m, unique_y_m = unique
+    unique_time_ns, recorded_x_m, recorded_y_m = unique
+    unique_x_m, unique_y_m = teleport_free(unique_time_ns, recorded_x_m, recorded_y_m)
     smoothed = _smooth_position_kinematics(unique_time_ns, unique_x_m, unique_y_m)
     if smoothed is not None:
         return smoothed

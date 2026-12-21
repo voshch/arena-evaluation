@@ -35,6 +35,7 @@ from arena_evaluation.processing.path.theta_star import (
     StaticGrid,
     plan_route,
 )
+from arena_evaluation.processing.pose_segments import teleport_free
 from arena_evaluation.storage.registry import MetricScope, NullReason, define_metric
 from arena_evaluation.storage.schemas import AlignedEpisodeBundle
 
@@ -151,9 +152,10 @@ def max_orthogonal_deviation_m(points: np.ndarray, polyline: np.ndarray) -> floa
     return float(np.max(orthogonal_distances_m(points, polyline)))
 
 
-def _polyline_length(x: np.ndarray, y: np.ndarray) -> float:
+def _polyline_length(t_ns: np.ndarray, x: np.ndarray, y: np.ndarray) -> float:
     if len(x) < 2:
         return 0.0
+    x, y = teleport_free(t_ns, x, y)
     return float(np.sum(np.hypot(np.diff(x), np.diff(y))))
 
 
@@ -167,6 +169,7 @@ def _outside(t_ns: np.ndarray, spans: Sequence[tuple[int, int]]) -> np.ndarray:
 def _pair_speeds(t_ns: np.ndarray, x: np.ndarray, y: np.ndarray, free: np.ndarray) -> np.ndarray:
     """Speeds (m/s) of consecutive sample pairs whose two samples are both free."""
     dt_s = np.diff(t_ns).astype(np.float64) / NS_PER_S
+    x, y = teleport_free(t_ns, x, y)
     distance_m = np.hypot(np.diff(x), np.diff(y))
     both_free = free[:-1] & free[1:] & (dt_s > 0.0)
     return distance_m[both_free] / dt_s[both_free]
@@ -274,7 +277,7 @@ def _encounter_outputs(
 
     robot_excess_m: float | None = None
     if robot_route.points is not None and robot_route.length_m is not None:
-        robot_excess_m = _polyline_length(robot_window.x, robot_window.y) - robot_route.length_m
+        robot_excess_m = _polyline_length(robot_window.t_ns, robot_window.x, robot_window.y) - robot_route.length_m
         outputs["robot_path_excess_m"] = robot_excess_m
         outputs["robot_path_deviation_vs_planned_m"] = max_orthogonal_deviation_m(robot_window.xy, robot_route.points)
     else:
@@ -283,7 +286,7 @@ def _encounter_outputs(
 
     ped_excess_m: float | None = None
     if ped_route.points is not None and ped_route.length_m is not None:
-        ped_excess_m = _polyline_length(pedestrian_window.x, pedestrian_window.y) - ped_route.length_m
+        ped_excess_m = _polyline_length(pedestrian_window.t_ns, pedestrian_window.x, pedestrian_window.y) - ped_route.length_m
         outputs["ped_path_excess_m"] = ped_excess_m
     else:
         reasons["ped_path_excess_m"] = _refusal(ped_route)
@@ -451,7 +454,8 @@ def _robot_excess_energy_wh(
         reasons["kcsc_wh_vs_planned_route"] = NullReason.NO_SAMPLES.value
         return None
     robot_power_w = interpolate_values(power_t_ns, power_values, robot.t_ns.astype(np.float64))
-    free_distance_m = float(np.sum(np.hypot(np.diff(robot.x), np.diff(robot.y))[free_pairs]))
+    driven_x, driven_y = teleport_free(robot.t_ns, robot.x, robot.y)
+    free_distance_m = float(np.sum(np.hypot(np.diff(driven_x), np.diff(driven_y))[free_pairs]))
     if free_distance_m <= 0.0:
         reasons["kcsc_wh_vs_planned_route"] = NullReason.NO_SAMPLES.value
         return None

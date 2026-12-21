@@ -20,6 +20,7 @@ from arena_evaluation.processing.metrics.performance.task_metrics import (
 )
 from arena_evaluation.processing.path.static_environment import grid_for_map
 from arena_evaluation.processing.path.theta_star import StaticGrid, plan_route
+from arena_evaluation.processing.pose_segments import teleport_free
 from arena_evaluation.storage.registry import MetricScope, define_metric
 from arena_evaluation.storage.schemas import AlignedEpisodeBundle
 
@@ -239,14 +240,15 @@ def driver_counters(episode: AlignedEpisodeBundle) -> dict[str, float | int | No
     return out
 
 
-def stopped_seconds(pos_x: np.ndarray, pos_y: np.ndarray, t_ns: np.ndarray, start_ns: int, end_ns: int) -> float:
-    """Seconds in [start_ns, end_ns] under 0.05 m/s, finite-differenced from the pose."""
-    if len(t_ns) < 2:
+def stopped_seconds(pos_x: np.ndarray, pos_y: np.ndarray, stamps_ns: np.ndarray, start_ns: int, end_ns: int) -> float:
+    """Seconds in [start_ns, end_ns] under 0.05 m/s, finite-differenced from the stamped poses."""
+    if len(stamps_ns) < 2:
         return 0.0
-    dt = np.diff(t_ns) / 1e9
+    pos_x, pos_y = teleport_free(stamps_ns, pos_x, pos_y)
+    dt = np.diff(stamps_ns) / 1e9
     with np.errstate(divide="ignore", invalid="ignore"):
         speed = np.where(dt > 0, np.hypot(np.diff(pos_x), np.diff(pos_y)) / dt, np.nan)
-    inside = np.clip(np.minimum(t_ns[1:], end_ns) - np.maximum(t_ns[:-1], start_ns), 0, None) / 1e9
+    inside = np.clip(np.minimum(stamps_ns[1:], end_ns) - np.maximum(stamps_ns[:-1], start_ns), 0, None) / 1e9
     return float(np.sum(inside[speed < STOPPED_SPEED_MPS]))
 
 
@@ -313,11 +315,11 @@ class SearchMetricsCalculator(BaseMetricCalculator):
         budget = DEFAULT_BUDGET_S if episode.timeout_s is None else episode.timeout_s
         results.update(driver_counters(episode))
 
-        pos_x, pos_y, yaw, t_ns = self._pose(episode)
+        pos_x, pos_y, yaw, t_ns, stamps_ns = self._pose(episode)
         start, end = episode.window_ns
         lo = t_ns.searchsorted(start) if start is not None else 0
         hi = t_ns.searchsorted(end, side="right") if end is not None else len(t_ns)
-        pos_x, pos_y, yaw, t_ns = (values[lo:hi] for values in (pos_x, pos_y, yaw, t_ns))
+        pos_x, pos_y, yaw, t_ns, stamps_ns = (values[lo:hi] for values in (pos_x, pos_y, yaw, t_ns, stamps_ns))
         if len(t_ns) == 0:
             return results
         t0 = int(t_ns[0])
@@ -332,8 +334,8 @@ class SearchMetricsCalculator(BaseMetricCalculator):
             results["search_found"] = found
             results["search_time_to_find_s"] = find_s
             results["search_tsr"] = float(found) * (1.0 - find_s / budget)
-            results["search_spl"] = self._spl(grid, track, pos_x, pos_y, t_ns, met_ns, radius) if found and met_ns is not None else 0.0
-            results["search_stopped_s"] = stopped_seconds(pos_x, pos_y, t_ns, t0, end_ns)
+            results["search_spl"] = self._spl(grid, track, pos_x, pos_y, t_ns, stamps_ns, met_ns, radius) if found and met_ns is not None else 0.0
+            results["search_stopped_s"] = stopped_seconds(pos_x, pos_y, stamps_ns, t0, end_ns)
             results["search_driving_s"] = find_s - results["search_stopped_s"]
 
         if track is not None and walls is not None:
@@ -345,24 +347,26 @@ class SearchMetricsCalculator(BaseMetricCalculator):
                 results[f"search_time_to_find_{suffix}_s"] = budget if first is None else first
         return results
 
-    def _pose(self, episode: AlignedEpisodeBundle) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-        """The judge's own poses when recorded, else the ground-truth native pose."""
+    def _pose(self, episode: AlignedEpisodeBundle) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """The judge's own poses when recorded, else the ground-truth native pose, with log times and stamps."""
         poses = self.native_topics(episode).get("robot_task_pose")
         if poses is not None and len(poses) > 0:
             poses = poses.sort("t_ns")
-            return poses["pos_x"].to_numpy(), poses["pos_y"].to_numpy(), poses["yaw"].to_numpy(), poses["t_ns"].to_numpy().astype(np.int64)
-        return self.resolve_native_pose(episode)
+            return poses["pos_x"].to_numpy(), poses["pos_y"].to_numpy(), poses["yaw"].to_numpy(), poses["t_ns"].to_numpy().astype(np.int64), poses["stamp_ns"].to_numpy().astype(np.int64)
+        pos_x, pos_y, yaw, t_ns = self.resolve_native_pose(episode)
+        return pos_x, pos_y, yaw, t_ns, t_ns
 
     @staticmethod
-    def _spl(grid: StaticGrid | None, track: Track | None, pos_x: np.ndarray, pos_y: np.ndarray, t_ns: np.ndarray, find_ns: int, radius: float | None) -> float | None:
+    def _spl(grid: StaticGrid | None, track: Track | None, pos_x: np.ndarray, pos_y: np.ndarray, t_ns: np.ndarray, stamps_ns: np.ndarray, find_ns: int, radius: float | None) -> float | None:
         """L0 / max(L, L0) with L the driven path to the find and L0 the Theta* length to the person's position there, less the find radius."""
         if grid is None or track is None:
             return None
         at = int(np.searchsorted(t_ns, find_ns, side="right"))
-        driven = float(np.sum(np.hypot(np.diff(pos_x[:at]), np.diff(pos_y[:at]))))
+        driven_x, driven_y = teleport_free(stamps_ns, pos_x, pos_y)
+        driven = float(np.sum(np.hypot(np.diff(driven_x[:at]), np.diff(driven_y[:at]))))
         if 0 < at < len(t_ns):
             fraction = (find_ns - t_ns[at - 1]) / (t_ns[at] - t_ns[at - 1])
-            driven += fraction * math.hypot(pos_x[at] - pos_x[at - 1], pos_y[at] - pos_y[at - 1])
+            driven += fraction * math.hypot(driven_x[at] - driven_x[at - 1], driven_y[at] - driven_y[at - 1])
         px, py = held_position(track, np.asarray([find_ns], dtype=np.int64))
         if not (math.isfinite(px[0]) and math.isfinite(py[0])):
             return None

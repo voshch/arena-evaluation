@@ -12,6 +12,7 @@ from arena_evaluation.processing.alignment import (
     TRACK_ALIGN_TOLERANCE_NS,
     asof_join,
 )
+from arena_evaluation.processing.pose_segments import teleport_free
 
 NS_PER_S: Final[float] = 1e9
 
@@ -74,7 +75,7 @@ def _robot_track(robot_tracks: pl.DataFrame) -> pl.DataFrame:
     """Robot pose and finite-difference velocity on the track's own time axis."""
     step_s = (pl.col("robot_t_ns") - pl.col("robot_t_ns").shift(1)).cast(pl.Float64) / NS_PER_S
     safe_step_s = pl.when(step_s > 0.0).then(step_s).otherwise(1e-6)
-    return (
+    track = (
         robot_tracks.select(
             robot_t_ns=pl.col("t_ns").cast(pl.Int64),
             robot_x_m=pl.col("x").cast(pl.Float64),
@@ -83,12 +84,12 @@ def _robot_track(robot_tracks: pl.DataFrame) -> pl.DataFrame:
         )
         .drop_nulls(["robot_t_ns", "robot_x_m", "robot_y_m"])
         .sort("robot_t_ns")
-        .with_columns(
-            robot_vx_mps=((pl.col("robot_x_m") - pl.col("robot_x_m").shift(1)) / safe_step_s).fill_null(0.0),
-            robot_vy_mps=((pl.col("robot_y_m") - pl.col("robot_y_m").shift(1)) / safe_step_s).fill_null(0.0),
-        )
-        .with_columns(robot_speed_mps=(pl.col("robot_vx_mps").pow(2) + pl.col("robot_vy_mps").pow(2)).sqrt())
     )
+    driven_x, driven_y = (pl.lit(pl.Series(values)) for values in teleport_free(*(track[name].to_numpy() for name in ("robot_t_ns", "robot_x_m", "robot_y_m"))))
+    return track.with_columns(
+        robot_vx_mps=((driven_x - driven_x.shift(1)) / safe_step_s).fill_null(0.0),
+        robot_vy_mps=((driven_y - driven_y.shift(1)) / safe_step_s).fill_null(0.0),
+    ).with_columns(robot_speed_mps=(pl.col("robot_vx_mps").pow(2) + pl.col("robot_vy_mps").pow(2)).sqrt())
 
 
 def _frames(peds: pl.DataFrame) -> pl.DataFrame:

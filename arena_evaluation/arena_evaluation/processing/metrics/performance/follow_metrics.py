@@ -15,6 +15,7 @@ from arena_evaluation.processing.metrics.common.events import reconstruct_events
 from arena_evaluation.processing.metrics.common.rosters import strip_env
 from arena_evaluation.processing.metrics.ecological.condition_metrics import bare_robot_name
 from arena_evaluation.processing.metrics.performance.task_metrics import _active_phase_spans, _robot_events, _zones_for_world, replay_context
+from arena_evaluation.processing.pose_segments import teleport_free
 from arena_evaluation.storage.registry import Metric, MetricScope, define_metric
 from arena_evaluation.storage.schemas import AlignedEpisodeBundle
 
@@ -237,7 +238,8 @@ class FollowMetricsCalculator(BaseMetricCalculator):
             return {}
         stalls = turn_aways = 0
         seconds = (t_ns - t_ns[0]) / SEC_NS
-        step = np.hypot(np.diff(x), np.diff(y)) / np.maximum(np.diff(seconds), 1e-9)
+        driven_x, driven_y = teleport_free(t_ns, x, y)
+        step = np.hypot(np.diff(driven_x), np.diff(driven_y)) / np.maximum(np.diff(seconds), 1e-9)
         for t0_ns, gx, gy in rows.select("t_ns", "pos_x", "pos_y").iter_rows():
             t0 = (t0_ns - t_ns[0]) / SEC_NS
             stalls += self._stalled(t0, seconds, step, x, y, gx, gy)
