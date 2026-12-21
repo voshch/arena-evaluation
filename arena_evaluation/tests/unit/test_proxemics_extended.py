@@ -119,3 +119,13 @@ def test_episode_scope_recomputes_and_unserved_scopes_do_not_masquerade(
     assert calc.calculate_for_scope(episode, {}, _slice(MetricScope.EPISODE, episode)) == calc.calculate(episode, {})
     pedestrian_slice = _slice(MetricScope.PEDESTRIAN, episode)
     assert all(value is None for value in calc.calculate_for_scope(episode, {}, pedestrian_slice).values())
+
+
+def test_a_pedestrian_walking_past_has_no_collision_time_but_one_walking_at_the_robot_has(calc: ProxemicsExtendedCalculator):
+    times = [0, SEC // 10, 2 * SEC // 10]
+    passing = calc.calculate(_episode(times, [[3.0 - 0.1 * i, 1.0] for i in range(3)], twists=[[-1.0, 0.0, 0.0]] * 3), {})
+    head_on = calc.calculate(_episode(times, [[3.0 - 0.1 * i, 0.0] for i in range(3)], twists=[[-1.0, 0.0, 0.0]] * 3), {})
+
+    assert passing["tti_min"] is not None
+    assert passing["ttc_min"] is None
+    assert head_on["ttc_min"] == pytest.approx(3.0 - 0.2 - D_COMBINED)

@@ -4,6 +4,7 @@ from robot_params_factory import make_robot_params
 
 import polars as pl
 
+from arena_evaluation.processing.alignment import TRACK_ALIGN_TOLERANCE_NS, asof_join
 from arena_evaluation.processing.metrics.base import ScopeSlice
 from arena_evaluation.processing.metrics.common.zones import (
     DoorGeometry as _DoorGeometry,
@@ -167,6 +168,25 @@ def test_calculate_replan_latency_end_to_end():
     assert robot["replan_latency_after_state_change_median"] == pytest.approx(2.0)
     assert robot["replan_latency_after_state_change_p95"] == pytest.approx(2.0)
     assert robot["replan_unanswered_triggers"] == 0
+
+
+def test_a_planner_slower_than_the_alignment_tolerance_still_answers_a_trigger():
+    calc = _calc()
+    track = pl.DataFrame({"t_ns": np.arange(0, 4_000_000_000, 33_300_000, dtype=np.int64)}).with_columns(x=pl.lit(0.0), y=pl.lit(0.0), yaw=pl.lit(0.0))
+    command_t_ns = np.arange(0, 4_000_000_000, 250_000_000, dtype=np.int64)
+    commands = pl.DataFrame({"t_ns": command_t_ns, "linear_x": np.where(command_t_ns >= 2_000_000_000, 0.5, 0.0), "angular_z": 0.0})
+    data = asof_join(track, commands, tolerance_ns=TRACK_ALIGN_TOLERANCE_NS)
+    snapshot = snapshot_frame(
+        [
+            (0, "env_0/door_1", "door", "open", "predicate", False),
+            (1_000_000_000, "env_0/door_1", "door", "open", "predicate", True),
+        ]
+    )
+
+    robot = _robot_results(calc, _episode(data, semantic_snapshot=snapshot))
+
+    assert robot["replan_unanswered_triggers"] == 0
+    assert robot["replan_latency_after_state_change_median"] == pytest.approx(1.0, abs=0.04)
 
 
 def test_calculate_replan_metrics_are_null_without_a_required_stream():

@@ -6,6 +6,7 @@ import os
 import pathlib
 import re
 import signal
+import struct
 import sys
 import threading
 from collections.abc import Callable, Mapping
@@ -55,7 +56,7 @@ _CONTROLLER_ODOM_PHYSICS: Final[frozenset[str]] = frozenset({"gazebo"})
 
 
 def min_interval_ns(rate_hz: float) -> int:
-    """The smallest gap between two samples of a rate_hz stream in whole nanoseconds, 0 when unthrottled."""
+    """The interval of a rate_hz stream in whole nanoseconds, 0 when unthrottled."""
     if rate_hz <= 0.0:
         return 0
     return math.ceil(_NS_PER_SECOND / rate_hz)
@@ -111,20 +112,33 @@ def _stamp_ns(stamp: Time) -> int:
     return int(stamp.sec) * _NS_PER_SECOND + int(stamp.nanosec)
 
 
+def leads_with_header(msg_type: type) -> bool:
+    """Whether a message type's first field is a std_msgs/Header."""
+    fields = msg_type.get_fields_and_field_types()
+    return next(iter(fields), None) == "header" and fields["header"] == "std_msgs/Header"
+
+
+def header_stamp_ns(raw: bytes | bytearray) -> int:
+    """The header stamp of a CDR message that leads with a std_msgs/Header, 0 when unstamped."""
+    sec, nanosec = struct.unpack_from("<iI" if raw[1] & 1 else ">iI", raw, 4)
+    return sec * _NS_PER_SECOND + nanosec
+
+
 @dataclasses.dataclass(slots=True)
 class RateGate:
-    """Accept a nanosecond timestamp stream at most once per interval, both boundaries included."""
+    """Pass a nanosecond timestamp stream at one sample per interval on average."""
 
     interval_ns: int
-    last_ns: int | None = None
+    due_ns: int | None = None
 
     def accept(self, t_ns: int) -> bool:
-        """Whether the sample at t_ns passes, opening the next interval from its own stamp."""
-        if self.interval_ns <= 0:
+        """Whether the sample at t_ns passes, moving the due time one interval on."""
+        if self.due_ns is None:
+            self.due_ns = t_ns + self.interval_ns
             return True
-        if self.last_ns is not None and t_ns - self.last_ns < self.interval_ns:
+        if t_ns < self.due_ns:
             return False
-        self.last_ns = t_ns
+        self.due_ns = max(self.due_ns + self.interval_ns, t_ns + min(self.interval_ns, 1))
         return True
 
 
@@ -345,7 +359,7 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
         self.writer_lock = threading.Lock()
         # guards the tf frame-family state against the start_episode service callback group
         self._tf_lock = threading.Lock()
-        self._tf_last_written: dict[tuple[bytes, bytes], int] = {}
+        self._tf_gates: dict[tuple[bytes, bytes], RateGate] = {}
         self._tf_intervals_ns: dict[bytes, int] = {}
         self.writer: rosbag2_py.SequentialWriter | None = None
         self.topics_metadata: dict[str, rosbag2_py.TopicMetadata] = {}
@@ -478,7 +492,7 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
         self._close_current_writer()
 
         with self._tf_lock:
-            self._tf_last_written = {}
+            self._tf_gates = {}
         self._throttle_gates.clear()
 
         ep_name = f"episode_{global_episode_id:03d}"
@@ -582,7 +596,7 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
         if key in ("tf", "tf_humans"):
             return self.tf_qos, self._tf_callback
         topic_name = t_def.name_template
-        callback = self._create_throttled_callback(topic_name, rate_hz=t_def.throttle_rate_hz) if t_def.throttled else self._create_unthrottled_callback(topic_name)
+        callback = self._create_throttled_callback(topic_name, t_def.msg_type, rate_hz=t_def.throttle_rate_hz) if t_def.throttled else self._create_unthrottled_callback(topic_name)
         return qos_profile, callback
 
     def recorded_topics_callback(self, msg: RecordedTopics):
@@ -622,7 +636,7 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
                 self.latched_topic_names.add(topic_name.strip("/"))
 
             if t_def.throttled:
-                callback = self._create_throttled_callback(topic_name, rate_hz=t_def.throttle_rate_hz)
+                callback = self._create_throttled_callback(topic_name, t_def.msg_type, rate_hz=t_def.throttle_rate_hz)
             else:
                 callback = self._create_unthrottled_callback(topic_name)
 
@@ -676,7 +690,7 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
                 sub = self.create_subscription(
                     msg_type,
                     topic_name,
-                    self._create_throttled_callback(topic_name),
+                    self._create_throttled_callback(topic_name, msg_type),
                     self.qos,
                     raw=True,
                 )
@@ -690,7 +704,7 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
         sub = self.create_subscription(
             msg_type,
             topic_name,
-            self._create_throttled_callback(topic_name, rate_hz=rate_hz),
+            self._create_throttled_callback(topic_name, msg_type, rate_hz=rate_hz),
             self.qos,
             raw=True,
         )
@@ -707,7 +721,7 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
             self._log_warn(f"Backward time jump detected: {self.current_time} -> {new_time}")
             self._throttle_gates.clear()
             with self._tf_lock:
-                self._tf_last_written.clear()
+                self._tf_gates.clear()
 
         self.current_time = new_time
 
@@ -896,7 +910,7 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
         cmd_vel_topic, odom_topic = self._control_topics(self._robot_snapshots.get(robot_ns), self.physics or self.simulator)
         for rel, msg_type, rate_hz in (
             (odom_topic, Odometry, _ODOM_THROTTLE_RATE_HZ),
-            (cmd_vel_topic, TwistStamped, DEFAULT_THROTTLE_RATE_HZ),
+            (cmd_vel_topic, TwistStamped, 0.0),
         ):
             topic = f"{ns_prefix}/{rel}"
             if rel and ("/" in rel or msg_type is Odometry) and topic not in self._topic_registry:
@@ -905,7 +919,7 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
                     self.create_subscription(
                         msg_type,
                         topic,
-                        self._create_throttled_callback(topic, rate_hz=rate_hz),
+                        self._create_throttled_callback(topic, msg_type, rate_hz=rate_hz),
                         self.qos,
                         raw=True,
                     )
@@ -957,9 +971,10 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
             return "", ""
         return str(body["cmd_vel_topic"]), str(body["odom_topic"]) if physics in _CONTROLLER_ODOM_PHYSICS else "odom"
 
-    def _create_throttled_callback(self, topic_name: str, *, rate_hz: float = DEFAULT_THROTTLE_RATE_HZ) -> Callable[[object], None]:
-        """A callback through the topic's rate gate, overridden by record_rates_hz by exact name."""
+    def _create_throttled_callback(self, topic_name: str, msg_type: type, *, rate_hz: float = DEFAULT_THROTTLE_RATE_HZ) -> Callable[[object], None]:
+        """A callback through the topic's rate gate, on the header stamp when the message carries one."""
         interval_ns = min_interval_ns(resolve_rate_hz(self.record_rates_hz, topic_name, rate_hz))
+        stamped = leads_with_header(msg_type)
 
         def callback(msg: object) -> None:
             if self.current_time is None:
@@ -967,7 +982,8 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
                     self._pre_clock_buffer.append((topic_name, msg))
                 return
             now = self.current_time
-            if self._throttle_gate(topic_name, interval_ns).accept(now):
+            stamp = header_stamp_ns(msg) if stamped and isinstance(msg, (bytes, bytearray)) else 0
+            if self._throttle_gate(topic_name, interval_ns).accept(stamp or now):
                 self._write_to_bag_at(topic_name, msg, now)
 
         return callback
@@ -1006,13 +1022,12 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
             self._write_to_bag_at("/tf", tf_cdr.message(raw, by_stamp[stamp_ns]), stamp_ns)
 
     def _accept_transform(self, transform: tf_cdr.Transform) -> bool:
-        """Whether the transform passes its family interval, its stamp recorded when it does. Call under _tf_lock."""
+        """Whether the transform passes the rate gate of its frame pair. Call under _tf_lock."""
         key = (transform.frame_id, transform.child_frame_id)
-        last_ns = self._tf_last_written.get(key)
-        if last_ns is not None and transform.stamp_ns - last_ns < self._tf_interval_ns(transform.child_frame_id):
-            return False
-        self._tf_last_written[key] = transform.stamp_ns
-        return True
+        gate = self._tf_gates.get(key)
+        if gate is None:
+            gate = self._tf_gates[key] = RateGate(self._tf_interval_ns(transform.child_frame_id))
+        return gate.accept(transform.stamp_ns)
 
     def _tf_interval_ns(self, child_frame_id: bytes) -> int:
         """The tf_frames cap of a child frame, the /tf rate when no family pattern matches."""

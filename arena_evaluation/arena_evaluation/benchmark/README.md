@@ -96,6 +96,8 @@ the DDS graph until its lease expires and a request sent there is never answered
 A step interrupted by a sim death is recorded `failed` with `error_kind=sim_dead`, which is
 part of the systemic set. Exactly one worker restarts the runtime per death (an asyncio lock
 plus a generation counter); the others wait for the new generation and then spawn a fresh env.
+A restart for an env that could not be spawned is such a death for the steps in flight on the other
+envs, so no recorder outlives the runtime it was started for.
 
 An episode of a robot cut off from its env (no pose, no global plan to its goal, no command from its
 planner, no motion under commands, see [env/README.md](../../../../arena_runtime/arena_runtime/arena_runtime/env/README.md#cut-off-robots))
@@ -277,7 +279,7 @@ that path.
 
 ## Run State
 
-`StateFile` manages `.benchmark_state.json` atomically. Each step has status: `ok | partial | failed | skipped | in_progress`. The status tells how completely a step recorded its episodes, not how its planner did: `ok` recorded every episode whatever the outcomes, `partial` lost some (no `EpisodeRecord`, a sim stall), `failed` recorded none or hit an error. Interrupted runs resume with `--resume <run_id>`, which reruns `partial`, `skipped` and `in_progress` steps, and `failed` ones that recorded no episode without an error, or whose error is systemic or a sim stall, or all with `--retry-failed`. A rerun replaces the step's episodes: when progress is deduped or folded, rows written before the step's latest `started_at` move to `superseded_progress.csv`.
+`StateFile` manages `.benchmark_state.json` atomically. Each step has status: `ok | partial | failed | skipped | in_progress`. The status tells how completely a step recorded its episodes, not how its planner did: `ok` recorded every episode whatever the outcomes, `partial` lost some (no `EpisodeRecord`, a sim stall), `failed` recorded none or hit an error. Interrupted runs resume with `--resume <run_id>`, which reruns `partial`, `skipped` and `in_progress` steps, and `failed` ones that recorded no episode without an error, or whose error is systemic or a sim stall, or all with `--retry-failed`. A rerun replaces the step's episodes: when progress is deduped or folded, rows written before the step's latest `started_at` move to `superseded_progress.csv`. The folders of an earlier attempt stay under `episodes/`, but processing and every analysis read leave them out (`storage/attempts.py`), and processing prints their names and the steps left without a recorded episode.
 
 Run ID format: `{YYYYMMDD-HHMMSS}-{suite}-{contest}`, `{YYYYMMDD-HHMMSS}-{lane}-{suite}-{contest}` inside a lane, `{YYYYMMDD-HHMMSS}-{suite}-x{N}` for `--lanes N`.
 

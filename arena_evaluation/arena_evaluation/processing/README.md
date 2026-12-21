@@ -29,6 +29,8 @@ Runs recorded before the native layout are converted once by `arena evaluation m
 | `metrics/` | Layer 2: metric calculators, see [metrics/README.md](metrics/README.md) |
 | `acoustics/`, `path/` | Layer 2: the acoustic propagation solver with its door geometry, and the reference path solver |
 | `pose_segments.py` | Layer 2: teleport detection on a recorded pose track |
+| `env_siblings.py` | `env_outliers`: after a benchmark is processed, the pipeline names every env whose success rate a two-sided Fisher exact test at p < 0.01 separates from its sibling envs of the same contestant, with its recorded `map` to `<env>/map` offset |
+| `recording_gaps.py` | `recording_gaps`: after a benchmark is processed, the pipeline warns of every episode whose robot pose, collision, scan or pedestrian stream has no sample for more than 1 s of sim time, with the stream and the length of its longest gap; the episode keeps its metrics |
 
 ---
 

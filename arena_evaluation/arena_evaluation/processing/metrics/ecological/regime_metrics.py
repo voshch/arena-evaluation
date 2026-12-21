@@ -277,11 +277,12 @@ def _ran_red_signal(
 
 
 def _cmd_vel_change_times(data: pl.DataFrame, epsilon: float) -> list[int] | None:
-    """Sorted sample times where the recorded `cmd_vel` changed by more than `epsilon`."""
+    """Sorted times where the recorded `cmd_vel` changed by more than `epsilon`."""
     cmd_cols = [c for c in _CMD_VEL_COLUMNS if c in data.columns]
     if not cmd_cols:
         return None
 
+    data = data.filter(~pl.all_horizontal(pl.col(cmd_cols).is_null()))
     t_ns = data["t_ns"].to_numpy()
     if len(t_ns) < 2:
         return []

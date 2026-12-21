@@ -6,6 +6,8 @@ import typing
 
 import attrs
 
+from arena_evaluation.storage.attempts import step_key
+
 from .config import Contestant, Suite, robot_with_parts
 from .lockstep import LockstepSummary
 
@@ -27,11 +29,7 @@ class Step:
 
     @property
     def key(self) -> str:
-        if self.is_reference and self.reference_type:
-            if self.contestant.name.endswith(self.reference_type):
-                return f"{self.contestant.name}/{self.stage.name}"
-            return f"{self.contestant.name}_{self.reference_type}/{self.stage.name}"
-        return f"{self.contestant.name}/{self.stage.name}"
+        return step_key(self.contestant.name, self.stage.name, self.reference_type if self.is_reference else None)
 
 
 class StepErrorKind(enum.StrEnum):

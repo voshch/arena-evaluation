@@ -715,11 +715,12 @@ class _RunnerEnvMixin(_RunnerHost):
         return may_retry, False
 
     async def _recover_sim(self, reason: str, generation: int) -> None:
-        """Restart arena_runtime once per sim death; workers that lose the race wait for the new generation."""
+        """Restart arena_runtime once per sim death and fail the steps in flight on it."""
         async with self._sim_recover_lock:
             if self._sim_generation != generation:
                 return
             _log.error(f"sim died ({reason}), restarting arena_runtime")
+            self._mark_sim_dead(reason)
             await self._restart_arena()
             self._sim_generation += 1
 

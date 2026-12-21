@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import functools
 import math
+import typing
 from collections.abc import Callable, Mapping, Sequence
 from enum import StrEnum
 from typing import Any, Literal
@@ -613,15 +614,13 @@ def _run_composite_ranking(
             norm_scores[(idx, metric)] = normalized if normalized is None or higher_is_better else 1.0 - normalized
 
     scored: list[tuple[int, float | None]] = []
+    missing: list[str] = []
     for idx in range(len(group_rows)):
-        pairs = [(weights[metric], norm_scores[(idx, metric)]) for metric in p.metrics if norm_scores.get((idx, metric)) is not None]
+        absent = [metric for metric in p.metrics if norm_scores.get((idx, metric)) is None]
+        missing.extend(f"composite_missing:{group_rows[idx][p.group_col]}={metric}" for metric in absent)
+        pairs = [(weights[metric], typing.cast(float, norm_scores[(idx, metric)])) for metric in p.metrics if not absent]
         total_w = sum(weight for weight, _ in pairs)
-        scored.append(
-            (
-                idx,
-                sum(weight * value for weight, value in pairs if value is not None) / total_w if pairs and total_w > 0.0 else None,
-            )
-        )
+        scored.append((idx, sum(weight * value for weight, value in pairs) / total_w if pairs and total_w > 0.0 else None))
 
     scored.sort(key=lambda item: (item[1] is None, -(item[1] or 0.0)))
     top_n = p.top_n if p.top_n is not None else default_top_n
@@ -658,7 +657,7 @@ def _run_composite_ranking(
         summary=out,
         excluded_rows=excluded,
         seeds_used=seeds,
-        diagnostics=directions.diagnostics,
+        diagnostics=(*directions.diagnostics, *missing),
     )
 
 

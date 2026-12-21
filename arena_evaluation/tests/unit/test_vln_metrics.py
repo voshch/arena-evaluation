@@ -187,8 +187,7 @@ def test_skipping_a_leg_goal_lowers_ndtw_but_not_success() -> None:
     )
     assert out["success_geodesic"] is True
     assert out["ndtw"] < 0.8
-    assert out["spl_geodesic"] is None
-    assert out["spl_geodesic_null_reason"] == "invalid_episode:reference_exceeds_path"
+    assert out["spl_geodesic"] == 1.0
 
 
 def test_route_is_empty_without_a_goto() -> None:
@@ -270,3 +269,19 @@ def test_refused_route_returns_a_vocabulary_null_reason() -> None:
         False,
         "not_applicable",
     )
+
+
+def test_a_goal_inside_the_robots_clearance_of_a_wall_has_no_oracle_verdict() -> None:
+    goal = (7.95, 3.0)
+    out = _run(_episode([(3.0, 3.0), goal], "vln_goal_at_wall", goal=goal), _grid(wall=True), success=True)
+    assert out["osr"] is None
+    assert out["osr_null_reason"] == "not_applicable"
+    assert out["success_geodesic"] is None
+
+
+def test_a_search_whose_pose_no_planner_was_sent_to_has_no_route_metrics() -> None:
+    episode = _episode([START, GOAL], "vln_search", goal=START)
+    assert episode.phases is not None
+    episode.phases["phases"][-1] |= {"goto": "caller", "until": "robot sees caller within 1.0", "dispatch": False}
+    out = _run(episode, _grid(wall=False), success=True)
+    assert {name: out[name] for name in ("ne", "osr", "success_geodesic", "spl_geodesic", "ndtw", "sdtw")} == dict.fromkeys(("ne", "osr", "success_geodesic", "spl_geodesic", "ndtw", "sdtw"))

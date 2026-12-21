@@ -161,6 +161,14 @@ TTI_MEAN = define_metric(
     description="Mean telemetry-only time to collision of the pedestrians closing on the robot.",
     null_reason=True,
 )
+TTC_MIN = define_metric(
+    "ttc_min",
+    pl.Float64,
+    scopes=ZONE_SCOPES,
+    unit="s",
+    description="Shortest time until the robot's and a pedestrian's circles touch if both keep their current velocities, within 5 s. NULL when no pedestrian is on such a course.",
+    null_reason=True,
+)
 PERSONAL_SPACE_INTRUSION_INTEGRAL = define_metric(
     "personal_space_intrusion_integral",
     pl.Float64,
@@ -232,6 +240,7 @@ class ProxemicsExtendedCalculator(BaseMetricCalculator):
         MOVEMENT_TOWARDS_PEDS_RATIO,
         TTI_MIN,
         TTI_MEAN,
+        TTC_MIN,
         PERSONAL_SPACE_INTRUSION_INTEGRAL,
     )
     PRIMARY_OUTPUTS = [
@@ -246,6 +255,7 @@ class ProxemicsExtendedCalculator(BaseMetricCalculator):
         "max_speed_intimate_zone": Direction.LOWER,
         "max_speed_personal_zone": Direction.LOWER,
         "tti_min": Direction.HIGHER,
+        "ttc_min": Direction.HIGHER,
         "personal_space_intrusion_integral": Direction.LOWER,
     }
 
@@ -309,6 +319,15 @@ class ProxemicsExtendedCalculator(BaseMetricCalculator):
             .select("tti_s")
         )
 
+    def _collision_times(self, geometry: FrameGeometry) -> pl.DataFrame:
+        """Constant-velocity time until the robot and each pedestrian circle touch, within the lookahead."""
+        combined_m = self._combined_radius_expression()
+        a = pl.col("rel_vx_mps").pow(2) + pl.col("rel_vy_mps").pow(2)
+        half_b = pl.col("dx_m") * pl.col("rel_vx_mps") + pl.col("dy_m") * pl.col("rel_vy_mps")
+        c = pl.col("distance_m").pow(2) - combined_m.pow(2)
+        discriminant = half_b.pow(2) - a * c
+        return geometry.pedestrians.filter((pl.col("rel_speed_mps") > TTI_MIN_REL_SPEED_MPS) & (half_b < 0.0) & (c > 0.0) & (discriminant >= 0.0)).with_columns(ttc_s=(-half_b - discriminant.sqrt()) / a).filter((pl.col("ttc_s") > 0.0) & (pl.col("ttc_s") < TTI_LOOKAHEAD_S)).select("ttc_s")
+
     def _episode_metrics(self, episode: AlignedEpisodeBundle) -> dict[str, typing.Any]:
         """Every proxemic output over the given episode view, all null without a resolved robot-pedestrian frame."""
         geometry = self._geometry(episode)
@@ -337,6 +356,7 @@ class ProxemicsExtendedCalculator(BaseMetricCalculator):
             "movement_towards_peds_ratio": approaching_frames / sampled_frames if sampled_frames > 0 else None,
             "tti_min": tti_min,
             "tti_mean": tti_mean,
+            "ttc_min": self._collision_times(geometry).select(pl.col("ttc_s").min()).item(),
             "personal_space_intrusion_integral": float(summary["personal_space_intrusion_integral_m_s"]),
         }
 

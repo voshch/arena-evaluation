@@ -38,7 +38,7 @@ def test_backward_time_jump(recorder_node):
     recorder_node.clock_callback(clock_msg)
 
     recorder_node._register_topic("/test_topic", Clock)
-    cb = recorder_node._create_throttled_callback("/test_topic")
+    cb = recorder_node._create_throttled_callback("/test_topic", Clock)
 
     cb(Clock())
 

@@ -130,10 +130,11 @@ class FactPedestrians(
     kind=TableKind.FACT,
     scope=MetricScope.PEDESTRIAN,
 ):
-    """Per-pedestrian facts: one row per pedestrian of one episode."""
+    """Per-pedestrian facts: one row per pedestrian and robot of one episode."""
 
-    key = ("run_id", "episode_id", "env_id", "ped_id")
+    key = ("run_id", "episode_id", "env_id", "robot_id", "ped_id")
 
+    robot_id = Column(pl.String, description="Robot whose view of the pedestrian the row measures.")
     ped_id = Column(pl.String, description="Identity of the pedestrian within the environment.")
     ped_name = Column(pl.String, description="Name of the pedestrian agent.")
     ped_policy = Column(pl.String, null_reason=True, description="Behaviour policy the pedestrian ran.")

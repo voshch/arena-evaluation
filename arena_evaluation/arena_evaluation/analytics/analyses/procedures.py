@@ -226,15 +226,18 @@ class ProcedureSpec:
     fn: Callable[[BenchmarkCatalog, BaseModel], AnalysisResult]
 
 
+def _recorded_episodes(catalog: BenchmarkCatalog, *, include_references: bool) -> tuple[pl.DataFrame, dict[str, int]]:
+    """Every recorded episode row, the references only when asked."""
+    frame = catalog.get_table("v_episode_summary").collect()
+    if include_references:
+        return frame, {}
+    kept = frame.filter(~pl.col("is_reference").fill_null(False).cast(pl.Boolean))
+    return kept, {_REFERENCE_FILTER: frame.height - kept.height} if frame.height > kept.height else {}
+
+
 def _valid_episodes(catalog: BenchmarkCatalog, *, include_references: bool) -> tuple[pl.DataFrame, dict[str, int]]:
     """The usable episode rows: non-reference (unless asked) and flagged valid for ranking."""
-    frame = catalog.get_table("v_episode_summary").collect()
-    excluded: dict[str, int] = {}
-    if not include_references:
-        before = frame.height
-        frame = frame.filter(~pl.col("is_reference").fill_null(False).cast(pl.Boolean))
-        if before > frame.height:
-            excluded[_REFERENCE_FILTER] = before - frame.height
+    frame, excluded = _recorded_episodes(catalog, include_references=include_references)
     valid = frame.filter(pl.col("is_valid_for_ranking").fill_null(False).cast(pl.Boolean))
     if frame.height > valid.height:
         excluded["invalid_for_ranking"] = frame.height - valid.height
@@ -429,10 +432,11 @@ def _metric_null_rows(
 def _run_triage(catalog: BenchmarkCatalog, params: BaseModel) -> AnalysisResult:
     assert isinstance(params, TriageParams)
     usable, excluded = _valid_episodes(catalog, include_references=params.include_references)
+    recorded, _ = _recorded_episodes(catalog, include_references=params.include_references)
     metrics = params.metrics or [str(name) for name in catalog.metric_dictionary().filter(pl.col("scope").is_in(["episodes", "robots"])).select("metric").unique().sort("metric").collect().get_column("metric")]
     group_cols = ["planner", "world", "crowd_condition"]
     counts = (
-        usable.group_by(group_cols)
+        recorded.group_by(group_cols)
         .agg(
             pl.len().cast(pl.Int64).alias("total_episodes"),
             pl.col("is_valid_for_ranking").fill_null(False).sum().cast(pl.Int64).alias("valid_episodes"),
@@ -443,7 +447,7 @@ def _run_triage(catalog: BenchmarkCatalog, params: BaseModel) -> AnalysisResult:
     )
     parts = [_project_rows(counts, TRIAGE_SCHEMA, row_kind="group")]
     invalid_reasons = (
-        usable.filter(pl.col("invalid_reason").is_not_null())
+        recorded.filter(pl.col("invalid_reason").fill_null("") != "")
         .select([*group_cols, "invalid_reason"])
         .with_columns(pl.col("invalid_reason").str.split(";").alias("reason"))
         .explode("reason", empty_as_null=True)
@@ -456,8 +460,8 @@ def _run_triage(catalog: BenchmarkCatalog, params: BaseModel) -> AnalysisResult:
     parts.extend(part for metric in metrics if not (part := _metric_null_rows(usable, metric, group_cols, reason_columns)).is_empty())
     frame = pl.concat([part for part in parts if not part.is_empty()], how="vertical_relaxed")
     summary = _summary(
-        total_episodes=usable.height,
-        valid_episodes=int(usable.filter(pl.col("is_valid_for_ranking").fill_null(False)).height),
+        total_episodes=recorded.height,
+        valid_episodes=usable.height,
         excluded_episodes=excluded.get("invalid_for_ranking", 0),
         metrics=len(metrics),
     )

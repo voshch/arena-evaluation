@@ -518,6 +518,7 @@ class ScopedEvaluator:
         *,
         run_id: str,
         episode_id: int,
+        robot_id: str,
         env_id: str | None,
         ep_start_ns: int,
         ep_end_ns: int,
@@ -525,7 +526,7 @@ class ScopedEvaluator:
     ) -> list[ScopeSlice]:
         if pedestrian_tracks is None or pedestrian_tracks.is_empty():
             return []
-        common = {"run_id": run_id, "episode_id": int(episode_id)}
+        common = {"run_id": run_id, "episode_id": int(episode_id), "robot_id": robot_id}
         slices: list[ScopeSlice] = []
         for ped_df in pedestrian_tracks.sort(["ped_id", "t_ns"]).partition_by("ped_id", maintain_order=True):
             ped_id = str(ped_df.get_column("ped_id")[0])
@@ -642,6 +643,7 @@ class ScopedEvaluator:
                     ped_tracks,
                     run_id=run_id,
                     episode_id=episode_id,
+                    robot_id=robot_id,
                     env_id=env_id,
                     ep_start_ns=start_ns,
                     ep_end_ns=end_ns,

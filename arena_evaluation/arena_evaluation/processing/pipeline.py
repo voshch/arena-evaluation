@@ -23,6 +23,7 @@ if typing.TYPE_CHECKING:
     from arena_evaluation.processing.scoped_evaluator import ScopedFactTables
 
 from arena_evaluation.processing.dimension_rows import episode_dimensions
+from arena_evaluation.processing.env_siblings import env_outliers
 from arena_evaluation.processing.mcap_reader import MCAPReader, load_bundles
 from arena_evaluation.processing.metrics.common.alignment import (
     TRACK_ALIGN_TOLERANCE_NS,
@@ -37,11 +38,13 @@ from arena_evaluation.processing.metrics.social.interaction_common import (
 from arena_evaluation.processing.outcome import outcome_verdict
 from arena_evaluation.processing.parquet_store import TopicParquetStore
 from arena_evaluation.processing.pose_anchor import pose_frame, resolve_pose_source
+from arena_evaluation.processing.recording_gaps import recording_gaps
 from arena_evaluation.processing.scoped_evaluator import (
     write_fact_tables,
     write_series_tables,
 )
 from arena_evaluation.processing.world_geometry import benchmark_world_geometry
+from arena_evaluation.storage.attempts import superseded_episodes, unrecorded_steps
 from arena_evaluation.storage.contracts import enforce_benchmark_contract
 from arena_evaluation.storage.exceptions import MetricInputError
 from arena_evaluation.storage.folder_manager import FolderManager
@@ -1256,6 +1259,10 @@ class ProcessingPipeline:
             check_benchmark_layout(benchmark_dir)
 
         episodes = self.folder_manager.discover_episodes(benchmark_id)
+        if superseded := superseded_episodes(benchmark_dir):
+            print(f"Left out {len(superseded)} episode folders recorded before the attempt of their step that counts: {', '.join(path.name for path in superseded)}")
+        if unrecorded := unrecorded_steps(benchmark_dir):
+            print(f"Missing {len(unrecorded)} steps without a recorded episode: {', '.join(unrecorded)}")
 
         if not episodes:
             print(f"No episodes found for benchmark '{benchmark_id}'")
@@ -1295,5 +1302,9 @@ class ProcessingPipeline:
         benchmark_dir = self.folder_manager.benchmark_dir(benchmark_id)
         enforce_benchmark_contract(benchmark_dir)
         write_benchmark_stamp(benchmark_dir)
+        for outlier in env_outliers(benchmark_dir):
+            print(outlier.describe())
+        for gap in recording_gaps(benchmark_dir):
+            print(gap.describe())
         print(f"Done. {len(episodes)} episodes -> {benchmark_dir}")
         return benchmark_dir

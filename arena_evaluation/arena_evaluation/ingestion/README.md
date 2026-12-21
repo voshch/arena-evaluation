@@ -248,3 +248,7 @@ record_rates_hz:
 
 `record_rates_hz` maps the exact topic name the recorder subscribes to a rate in Hz; a name that is not an exact key keeps the rate of its `TopicDefinition` (`scan`/`lidar` 10 Hz, `odom` 50 Hz, `joint_states`/`peds`/`tf` 20 Hz, `power`/`energy`/`acoustics` 10 Hz, default 20 Hz). A rate of `0` and a topic whose `TopicDefinition` is `throttled=False` are unthrottled, as are the latched and event-driven topics. The former millisecond `record_frequencies` key with substring keys is refused by the loader with an error naming `record_rates_hz`.
 
+A throttled stream keeps its configured rate on average: each sample that passes makes the next one due an interval after the previous due time, never at the same stamp, so a stream stamped on the coarse `/clock` is not halved, and a gap in the stream is not made up for. `/tf` is gated the same way per frame pair.
+
+The gate runs on a message's header stamp when the message leads with a `std_msgs/Header` and that stamp is set, otherwise on the `/clock` time it arrives at, so two runs of one seed keep the same samples whatever order they arrive in. The drive controller's stamped command topic is recorded unthrottled, every command at its own stamp.
+

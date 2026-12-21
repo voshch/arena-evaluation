@@ -12,7 +12,6 @@ from scipy.spatial.distance import cdist
 from arena_evaluation.processing.metrics.base import BaseMetricCalculator, Direction
 from arena_evaluation.processing.metrics.common.alignment import interpolate_values
 from arena_evaluation.processing.metrics.common.routes import (
-    REFERENCE_EXCEEDS_PATH,
     plan_mission,
 )
 from arena_evaluation.processing.path.static_environment import grid_for_map
@@ -62,7 +61,7 @@ SPL_GEODESIC = define_metric(
     pl.Float64,
     scopes=(MetricScope.ROBOT,),
     unit="1",
-    description="Success weighted by the chained geodesic length through the commanded goto goals over the travelled length, 0 to 1; NULL for a successful run whose planned route is longer than the sampled path, the same reference rule as path_efficiency, and 0 for a failed one.",
+    description="Success weighted by the chained geodesic length through the commanded goto goals over the length capped at 1, S l / max(p, l) as Anderson et al. 2018 define it, 0 for a failed run.",
     null_reason=True,
 )
 NDTW = define_metric(
@@ -200,11 +199,11 @@ def stuck_window(
 
 
 def route(phases: dict | None) -> tuple[list[tuple[float, float]], float | None]:
-    """Map-frame (x, y) of every goto in the robot's EpisodeRecord.phases entry, in order, and the last one's tolerance radius."""
+    """Map-frame (x, y) of each goto and the last one's tolerance, empty if no planner got it."""
     if not phases:
         return [], None
     legs = [(phase, pose) for phase, pose in zip(phases["phases"], phases["map_poses"], strict=True) if pose is not None]
-    if not legs:
+    if not legs or legs[-1][0].get("dispatch") is False:
         return [], None
     return [(float(pose[0]), float(pose[1])) for _, pose in legs], legs[-1][0].get("tolerance_radius") or None
 
@@ -332,7 +331,7 @@ class VlnMetricsCalculator(BaseMetricCalculator):
         if final_route.null_reason is not None:
             results["ne_null_reason"] = final_route.null_reason
         goal_cell = grid.cell_of(*goal_xy)
-        if goal_cell is None:
+        if goal_cell is None or grid.lethal[goal_cell[1], goal_cell[0]]:
             if threshold is not None and final_route.null_reason is not None:
                 results["osr"] = None
                 results["osr_null_reason"] = final_route.null_reason
@@ -372,15 +371,8 @@ class VlnMetricsCalculator(BaseMetricCalculator):
         if results["success_geodesic"] is not None and path_length is not None:
             reference_length = float(mission.length_m)
             travelled_length = float(path_length)
-            ratio = reference_length / travelled_length if travelled_length > 0.0 else 1.0
-            if ratio > 1.0:
-                if results["success_geodesic"]:
-                    results["spl_geodesic"] = None
-                    results["spl_geodesic_null_reason"] = REFERENCE_EXCEEDS_PATH
-                else:
-                    results["spl_geodesic"] = 0.0
-            else:
-                results["spl_geodesic"] = float(results["success_geodesic"]) * ratio
+            ratio = reference_length / max(travelled_length, reference_length) if reference_length > 0.0 else 1.0
+            results["spl_geodesic"] = float(results["success_geodesic"]) * ratio
 
         results["ndtw"] = ndtw(
             mission.points,

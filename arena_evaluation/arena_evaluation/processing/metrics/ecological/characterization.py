@@ -160,6 +160,22 @@ class CharacterizationCalculator(BaseMetricCalculator):
         accel = pl.when(pl.col("phase_kind") == "ramp_down").then(-accel).otherwise(accel)
         return table.with_columns(accel.alias("accel_target")).drop(["duration_s", "ramp_s"])
 
+    def _command_timeout_ns(self) -> int | None:
+        """The robot's recorded command timeout, None when its caps snapshot carries none."""
+        mobile = self.robot_params.mobile
+        timeout_s = None if mobile is None else (mobile.get("planar") or {}).get("timeout")
+        return None if timeout_s is None else round(float(timeout_s) * _NANOSECONDS_PER_SECOND)
+
+    def _held_commands(self, frame: pl.DataFrame, cmd_vel: pl.DataFrame) -> pl.DataFrame:
+        """Command columns holding each command until the next one or the robot's command timeout."""
+        timeout_ns = self._command_timeout_ns()
+        if timeout_ns is None:
+            logger.warning("characterization: no command timeout in the caps snapshot, command columns keep the track alignment tolerance")
+            return frame
+        columns = ["linear_x", "linear_y", "angular_z"]
+        commands = cmd_vel.select("t_ns", *(pl.col(c).cast(pl.Float64) for c in columns)).sort("t_ns")
+        return asof_join(frame.drop(columns, strict=False).sort("t_ns"), commands, tolerance_ns=timeout_ns)
+
     def _attach_phases(self, episode: AlignedEpisodeBundle) -> tuple[pl.DataFrame, float | None]:
         """Aligned frame with phase labels/targets attached, and the fraction of samples the schedule recognised, None without phase markers."""
         out = episode.data
@@ -183,6 +199,8 @@ class CharacterizationCalculator(BaseMetricCalculator):
 
         # Fallback classification for unmarked samples (markers never recorded).
         has_cmd_vel = "robot_cmd_vel" in topics
+        if has_cmd_vel:
+            out = self._held_commands(out, topics["robot_cmd_vel"])
 
         def optional_command(column: str) -> pl.Expr:
             return pl.col(column).cast(pl.Float64) if has_cmd_vel else pl.lit(None, dtype=pl.Float64)

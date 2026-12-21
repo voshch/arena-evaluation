@@ -4,6 +4,7 @@ from __future__ import annotations
 
 
 import polars as pl
+import pytest
 from polars.testing import assert_frame_equal
 
 from arena_evaluation.processing.metrics.base import Direction
@@ -53,3 +54,24 @@ def test_without_an_aligned_frame_the_aggregates_and_the_series_are_absent():
         pl.DataFrame(schema=SERIES_SCHEMA),
         check_dtypes=True,
     )
+
+
+def test_a_turn_on_the_spot_adds_no_curvature():
+    calculator = PathMetricsCalculator(make_robot_params(robot_radius=0.2))
+    driving = [(0.5 * index, 0.0, 0.0) for index in range(5)]
+    turning = [(2.0 + 0.002 * (index % 2), 0.002 * (index % 3), 0.8 * index) for index in range(1, 9)]
+    onward = [(2.0 + 0.5 * index, 0.0, 0.0) for index in range(1, 5)]
+
+    out = calculator.calculate(_episode([*driving, *turning, *onward]), {})
+
+    assert out["curvature_max"] == pytest.approx(0.0, abs=0.05)
+    assert out["curvature_mean"] == pytest.approx(0.0, abs=0.05)
+
+
+def test_a_robot_that_stays_within_5_cm_has_no_curvature():
+    calculator = PathMetricsCalculator(make_robot_params(robot_radius=0.2))
+
+    out = calculator.calculate(_episode([(0.01 * index, 0.002 * (index % 2), 0.0) for index in range(4)]), {})
+
+    assert out["curvature_max"] is None
+    assert out["curvature_mean"] is None
