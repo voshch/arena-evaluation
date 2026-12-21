@@ -40,7 +40,7 @@ class RunMetadata(BaseModel):
     integrity: list[str] = Field(default_factory=list)
     recording_started_at: str
     arena_git_sha: str | None = None
-    arena_git_dirty: bool = False
+    arena_git_dirty: bool | None = None
     python_version: str
     ros_distro: str
 

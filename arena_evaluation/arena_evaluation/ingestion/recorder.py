@@ -323,6 +323,9 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
         self.reference_type = ref_type if ref_type else None
         self._episode_id_offset = int(handles["episode_id_offset"].value or 0)
         self.workspace_dir = str(handles["workspace_dir"].value or "")
+        self.git_workspace = self._metadata_workspace
+        self._git_pending: list[pathlib.Path] = []
+        threading.Thread(target=IngestionMetadata.git_state, args=(self.git_workspace,), daemon=True).start()
         self.world_lighting = str(handles["world.lighting"].value)
         self.kg_derive = str(handles["kg.derive"].value)
         self._snapshot_worlds: set[str] = set()
@@ -1093,6 +1096,10 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
 
         self._write_serialized(topic_name, serialized_msg, timestamp_ns)
 
+    @property
+    def _metadata_workspace(self) -> str:
+        return str(self.workspace_dir or self.episodes_root or "/opt/arena_ws")
+
     def _write_episode_metadata(self, episode_id: int):
         """Write initial episode_XXX.yaml for this episode."""
         assert self.current_metadata_path is not None
@@ -1115,7 +1122,8 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
             agent_name=self.robot_model,
             simulator=self.simulator,
             physics=self.physics,
-            workspace_dir=str(self.workspace_dir or self.episodes_root or "/opt/arena_ws"),
+            workspace_dir=self._metadata_workspace,
+            git=IngestionMetadata.known_git_state(self._metadata_workspace) or (None, None),
         )
         try:
             MetadataWriter.write(metadata, self.current_metadata_path)
