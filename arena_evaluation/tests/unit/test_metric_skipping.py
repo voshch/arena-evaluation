@@ -8,14 +8,16 @@ from arena_evaluation.storage.registry import MetricScope
 from arena_evaluation.storage.schemas import AlignedEpisodeBundle
 from robot_params_factory import make_robot_params
 
+SEC = 1_000_000_000
+
 
 def _robot_slice(episode: AlignedEpisodeBundle) -> ScopeSlice:
     """The ROBOT pass's slice of the whole episode, the shape scoped_evaluator hands it."""
     return ScopeSlice(
         scope=MetricScope.ROBOT,
         slice_id="robot",
-        t_start_ns=1000,
-        t_end_ns=3000,
+        t_start_ns=SEC,
+        t_end_ns=3 * SEC,
         identity={},
         window_bundle=episode,
         full_episode=episode,
@@ -50,7 +52,7 @@ def test_registry_skipping_with_available_topics():
 
     df_odom_only = pl.DataFrame(
         {
-            "t_ns": [1000, 2000, 3000],
+            "t_ns": [SEC, 2 * SEC, 3 * SEC],
             "x": [0.0, 1.0, 2.0],
             "y": [0.0, 0.0, 0.0],
             "yaw": [0.0, 0.0, 0.0],
@@ -68,8 +70,7 @@ def test_registry_skipping_with_available_topics():
     results, children = _run_skipping(registry, episode, {"robot_tracks"})
 
     assert results["path_length_m"] > 0
-    # The sample at 2000 ns is exactly 1 m from the goal, which is within the 1 m tolerance.
-    assert results["time_to_goal"] == pytest.approx(1e-6)  # 1000 ns after the first sample
+    assert results["time_to_goal"] == pytest.approx(1.0)
     assert results["mean_velocity_mps"] == 1.0
 
     assert results["collision_amount"] is None
@@ -86,7 +87,7 @@ def test_registry_skipping_with_all_topics():
 
     df_all = pl.DataFrame(
         {
-            "t_ns": [1000, 2000, 3000],
+            "t_ns": [SEC, 2 * SEC, 3 * SEC],
             "x": [0.0, 1.0, 2.0],
             "y": [0.0, 0.0, 0.0],
             "yaw": [0.0, 0.0, 0.0],
@@ -98,7 +99,7 @@ def test_registry_skipping_with_all_topics():
     )
     peds = pl.DataFrame(
         {
-            "t_ns": [1000, 2000, 3000],
+            "t_ns": [SEC, 2 * SEC, 3 * SEC],
             "env_id": ["env_0"] * 3,
             "ped_id": ["ped_0"] * 3,
             "ped_name": ["ped_0"] * 3,
@@ -118,7 +119,7 @@ def test_registry_skipping_with_all_topics():
         }
     )
 
-    collision_events = pl.DataFrame({"t_ns": [1000, 2000, 3000], "event_count": [0, 0, 0]})
+    collision_events = pl.DataFrame({"t_ns": [SEC, 2 * SEC, 3 * SEC], "event_count": [0, 0, 0]})
     episode = AlignedEpisodeBundle(
         episode_id=1,
         data=df_all,
