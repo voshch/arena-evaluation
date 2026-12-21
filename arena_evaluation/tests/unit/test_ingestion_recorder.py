@@ -264,7 +264,7 @@ def test_throttled_callback_respects_the_rate_gate(make_node, tmp_path):
     read = _bag(node, tmp_path / "bag")
     node._register_topic("/cmd_vel", String)
     node.current_time = 0
-    cb = node._create_throttled_callback("/cmd_vel")
+    cb = node._create_throttled_callback("/cmd_vel", String)
     cb(_string("m1"))
     node.current_time = 49_999_999
     cb(_string("m2"))
@@ -278,7 +278,7 @@ def test_throttled_callback_respects_the_rate_gate(make_node, tmp_path):
 
 def test_throttled_callback_buffers_before_first_clock(make_node):
     node = make_node()
-    cb = node._create_throttled_callback("/cmd_vel")
+    cb = node._create_throttled_callback("/cmd_vel", String)
     cb("m1")
     assert node._pre_clock_buffer == [("/cmd_vel", "m1")]
     assert node._write_drop_count == 0
@@ -290,11 +290,11 @@ def test_throttled_callback_drops_message_when_clock_buffer_already_flushed(make
     node = make_node()
     read = _bag(node, tmp_path / "bag")
     node._register_topic("/a", String)
-    node._create_throttled_callback("/a")(_string("m0"))
+    node._create_throttled_callback("/a", String)(_string("m0"))
     node.clock_callback(Clock())  # flush path drops _pre_clock_buffer
     assert node._pre_clock_buffer is None
     node.current_time = None
-    cb = node._create_throttled_callback("/cmd_vel")
+    cb = node._create_throttled_callback("/cmd_vel", String)
     cb(_string("m1"))
     assert _strings(read()) == [(0, "m0")]
 

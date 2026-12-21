@@ -6,6 +6,7 @@ import os
 import pathlib
 import re
 import signal
+import struct
 import sys
 import threading
 from collections.abc import Callable, Mapping
@@ -109,6 +110,18 @@ def _running_ns(history: dict[int, EpisodeRecord]) -> int | None:
 def _stamp_ns(stamp: Time) -> int:
     """A ROS time stamp in nanoseconds."""
     return int(stamp.sec) * _NS_PER_SECOND + int(stamp.nanosec)
+
+
+def leads_with_header(msg_type: type) -> bool:
+    """Whether a message type's first field is a std_msgs/Header."""
+    fields = msg_type.get_fields_and_field_types()
+    return next(iter(fields), None) == "header" and fields["header"] == "std_msgs/Header"
+
+
+def header_stamp_ns(raw: bytes | bytearray) -> int:
+    """The header stamp of a CDR message that leads with a std_msgs/Header, 0 when unstamped."""
+    sec, nanosec = struct.unpack_from("<iI" if raw[1] & 1 else ">iI", raw, 4)
+    return sec * _NS_PER_SECOND + nanosec
 
 
 @dataclasses.dataclass(slots=True)
@@ -583,7 +596,7 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
         if key in ("tf", "tf_humans"):
             return self.tf_qos, self._tf_callback
         topic_name = t_def.name_template
-        callback = self._create_throttled_callback(topic_name, rate_hz=t_def.throttle_rate_hz) if t_def.throttled else self._create_unthrottled_callback(topic_name)
+        callback = self._create_throttled_callback(topic_name, t_def.msg_type, rate_hz=t_def.throttle_rate_hz) if t_def.throttled else self._create_unthrottled_callback(topic_name)
         return qos_profile, callback
 
     def recorded_topics_callback(self, msg: RecordedTopics):
@@ -623,7 +636,7 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
                 self.latched_topic_names.add(topic_name.strip("/"))
 
             if t_def.throttled:
-                callback = self._create_throttled_callback(topic_name, rate_hz=t_def.throttle_rate_hz)
+                callback = self._create_throttled_callback(topic_name, t_def.msg_type, rate_hz=t_def.throttle_rate_hz)
             else:
                 callback = self._create_unthrottled_callback(topic_name)
 
@@ -677,7 +690,7 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
                 sub = self.create_subscription(
                     msg_type,
                     topic_name,
-                    self._create_throttled_callback(topic_name),
+                    self._create_throttled_callback(topic_name, msg_type),
                     self.qos,
                     raw=True,
                 )
@@ -691,7 +704,7 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
         sub = self.create_subscription(
             msg_type,
             topic_name,
-            self._create_throttled_callback(topic_name, rate_hz=rate_hz),
+            self._create_throttled_callback(topic_name, msg_type, rate_hz=rate_hz),
             self.qos,
             raw=True,
         )
@@ -897,7 +910,7 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
         cmd_vel_topic, odom_topic = self._control_topics(self._robot_snapshots.get(robot_ns), self.physics or self.simulator)
         for rel, msg_type, rate_hz in (
             (odom_topic, Odometry, _ODOM_THROTTLE_RATE_HZ),
-            (cmd_vel_topic, TwistStamped, DEFAULT_THROTTLE_RATE_HZ),
+            (cmd_vel_topic, TwistStamped, 0.0),
         ):
             topic = f"{ns_prefix}/{rel}"
             if rel and ("/" in rel or msg_type is Odometry) and topic not in self._topic_registry:
@@ -906,7 +919,7 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
                     self.create_subscription(
                         msg_type,
                         topic,
-                        self._create_throttled_callback(topic, rate_hz=rate_hz),
+                        self._create_throttled_callback(topic, msg_type, rate_hz=rate_hz),
                         self.qos,
                         raw=True,
                     )
@@ -958,9 +971,10 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
             return "", ""
         return str(body["cmd_vel_topic"]), str(body["odom_topic"]) if physics in _CONTROLLER_ODOM_PHYSICS else "odom"
 
-    def _create_throttled_callback(self, topic_name: str, *, rate_hz: float = DEFAULT_THROTTLE_RATE_HZ) -> Callable[[object], None]:
-        """A callback through the topic's rate gate, overridden by record_rates_hz by exact name."""
+    def _create_throttled_callback(self, topic_name: str, msg_type: type, *, rate_hz: float = DEFAULT_THROTTLE_RATE_HZ) -> Callable[[object], None]:
+        """A callback through the topic's rate gate, on the header stamp when the message carries one."""
         interval_ns = min_interval_ns(resolve_rate_hz(self.record_rates_hz, topic_name, rate_hz))
+        stamped = leads_with_header(msg_type)
 
         def callback(msg: object) -> None:
             if self.current_time is None:
@@ -968,7 +982,8 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
                     self._pre_clock_buffer.append((topic_name, msg))
                 return
             now = self.current_time
-            if self._throttle_gate(topic_name, interval_ns).accept(now):
+            stamp = header_stamp_ns(msg) if stamped and isinstance(msg, (bytes, bytearray)) else 0
+            if self._throttle_gate(topic_name, interval_ns).accept(stamp or now):
                 self._write_to_bag_at(topic_name, msg, now)
 
         return callback

@@ -250,3 +250,5 @@ record_rates_hz:
 
 A throttled stream keeps its configured rate on average: each sample that passes makes the next one due an interval after the previous due time, never at the same stamp, so a stream stamped on the coarse `/clock` is not halved, and a gap in the stream is not made up for. `/tf` is gated the same way per frame pair.
 
+The gate runs on a message's header stamp when the message leads with a `std_msgs/Header` and that stamp is set, otherwise on the `/clock` time it arrives at, so two runs of one seed keep the same samples whatever order they arrive in. The drive controller's stamped command topic is recorded unthrottled, every command at its own stamp.
+

@@ -13,14 +13,14 @@ pytest.importorskip("rclpy")
 
 import rosbag2_py
 from arena_runtime_msgs.msg import RobotFleet, RobotState
-from geometry_msgs.msg import PoseWithCovarianceStamped, TransformStamped
+from geometry_msgs.msg import PoseWithCovarianceStamped, TransformStamped, TwistStamped
 from mcap.reader import make_reader
 from rclpy.parameter import Parameter
 from rclpy.serialization import deserialize_message, serialize_message
 from std_msgs.msg import String
 from tf2_msgs.msg import TFMessage
 
-from arena_evaluation.ingestion.recorder import DataRecorderNode, RateGate, min_interval_ns
+from arena_evaluation.ingestion.recorder import DataRecorderNode, RateGate, header_stamp_ns, leads_with_header, min_interval_ns
 from arena_evaluation.processing.telemetry.messages import robot_id_of, topic_parts
 
 _CONVERTER = rosbag2_py.ConverterOptions(input_serialization_format="cdr", output_serialization_format="cdr")
@@ -185,13 +185,37 @@ def test_a_rate_of_zero_passes_every_message(make_node, tmp_path: pathlib.Path):
     node = make_node(record_rates_hz={"/cmd_vel": 0.0})
     read = _bag(node, tmp_path / "bag")
     node._register_topic("/cmd_vel", String)
-    callback = node._create_throttled_callback("/cmd_vel")
+    callback = node._create_throttled_callback("/cmd_vel", String)
 
     for t_ns in (0, 0, 1, 2):
         node.current_time = t_ns
         callback(String(data=str(t_ns)))
 
     assert [ts for ts, _ in _strings(read())] == [0, 0, 1, 2]
+
+
+def _twist(stamp_ns: int, vx: float) -> bytes:
+    msg = TwistStamped()
+    msg.header.stamp.sec, msg.header.stamp.nanosec = divmod(stamp_ns, 1_000_000_000)
+    msg.twist.linear.x = vx
+    return serialize_message(msg)
+
+
+def test_a_stamped_stream_is_gated_on_its_header_stamp_not_on_its_arrival(make_node, tmp_path: pathlib.Path):
+    node = make_node()
+    read = _bag(node, tmp_path / "bag")
+    node._register_topic("/odom", TwistStamped)
+    callback = node._create_throttled_callback("/odom", TwistStamped, rate_hz=50.0)
+    node.current_time = 0
+    for stamp_ns in (0, _CLOCK_TICK_NS, 2 * _CLOCK_TICK_NS):
+        callback(_twist(stamp_ns, stamp_ns / 1e9))
+
+    assert len(read()) == 3
+
+
+def test_the_header_stamp_is_read_from_the_serialized_message():
+    assert header_stamp_ns(_twist(5 * _CLOCK_TICK_NS, 0.2)) == 5 * _CLOCK_TICK_NS
+    assert leads_with_header(TwistStamped) and not leads_with_header(String)
 
 
 _CLOCK_TICK_NS = 33_300_000
