@@ -6,6 +6,7 @@ import dataclasses
 import pathlib
 from typing import Final
 
+import numpy as np
 import polars as pl
 import scipy.stats
 
@@ -62,7 +63,7 @@ def env_outliers(benchmark_dir: pathlib.Path) -> list[EnvOutlier]:
             [row["successes"], row["episodes"] - row["successes"]],
             [row["sibling_successes"], row["sibling_episodes"] - row["sibling_successes"]],
         ]
-        p_value = float(scipy.stats.fisher_exact(table).pvalue)
+        p_value = float(np.asarray(scipy.stats.fisher_exact(table))[1])
         if p_value < OUTLIER_P_VALUE:
             outliers.append(
                 EnvOutlier(
