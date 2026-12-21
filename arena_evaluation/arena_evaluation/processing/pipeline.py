@@ -38,6 +38,7 @@ from arena_evaluation.processing.metrics.social.interaction_common import (
 from arena_evaluation.processing.outcome import outcome_verdict
 from arena_evaluation.processing.parquet_store import TopicParquetStore
 from arena_evaluation.processing.pose_anchor import pose_frame, resolve_pose_source
+from arena_evaluation.processing.recording_gaps import recording_gaps
 from arena_evaluation.processing.scoped_evaluator import (
     write_fact_tables,
     write_series_tables,
@@ -1303,5 +1304,7 @@ class ProcessingPipeline:
         write_benchmark_stamp(benchmark_dir)
         for outlier in env_outliers(benchmark_dir):
             print(outlier.describe())
+        for gap in recording_gaps(benchmark_dir):
+            print(gap.describe())
         print(f"Done. {len(episodes)} episodes -> {benchmark_dir}")
         return benchmark_dir
