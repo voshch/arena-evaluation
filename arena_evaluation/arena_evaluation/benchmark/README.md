@@ -226,7 +226,8 @@ env when a viewport captures (`dashboard_runtime.py`). Control requests are POST
 publishes `/arena/benchmark/state` the page only watches, every control answers 409. The page
 keeps its Activity list in the browser's local storage across reloads. With `--runtime` the runs
 page also starts a benchmark (suite, contest, run id, launch args): `benchmark` detached on the
-server's ROS domain, refused while a runtime or another runner is up there, its console in
+server's ROS domain, refused while a runtime or another runner is up there or a message package
+it needs is stale (the check of `arena evaluation benchmark`), its console in
 `<data_root>/.web/<run_id>.log`.
 `--port 0` binds a free port and prints it, `--exit-on-eof` stops the server when stdin closes.
 
