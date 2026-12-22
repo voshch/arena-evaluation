@@ -273,3 +273,9 @@ def test_parquet_mode_ingests_episode_record_and_robot_fleet_with_real_schemas(t
     assert (ep_dir / "robot_cmd_vel.parquet").exists()
     assert pl.read_parquet(ep_dir / "robot_cmd_vel.parquet").height == 1
     assert any(path.name.startswith("episode") for path in ep_dir.glob("*.parquet"))
+    descriptor_path = ep_dir / "robot_descriptor.parquet"
+    assert descriptor_path.exists()
+    descriptor_df = pl.read_parquet(descriptor_path)
+    assert descriptor_df.height == 1
+    assert descriptor_df["name"].to_list() == ["jackal"]
+    assert descriptor_df["model"].to_list() == ["jackal"]

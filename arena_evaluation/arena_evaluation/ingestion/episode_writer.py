@@ -6,6 +6,7 @@ import logging
 import os
 import pathlib
 import queue
+import re
 import shutil
 import threading
 from collections.abc import Collection
@@ -53,16 +54,80 @@ def _is_scan_topic(topic_name: str) -> bool:
     return stripped.endswith(("/scan", "/lidar")) or stripped in ("scan", "lidar")
 
 
+_MSG_FIELD_LINE: Final[re.Pattern[str]] = re.compile(r"^\s*([A-Za-z][\w/]*)(?:\[[^\]]*\])?\s+[A-Za-z_]\w*(?:\s|$)")
+_ROS_PRIMITIVES: Final[frozenset[str]] = frozenset(
+    {
+        "bool",
+        "byte",
+        "char",
+        "float32",
+        "float64",
+        "int8",
+        "uint8",
+        "int16",
+        "uint16",
+        "int32",
+        "uint32",
+        "int64",
+        "uint64",
+        "string",
+        "wstring",
+        "time",
+        "duration",
+    }
+)
+_MSG_SEPARATOR: Final[str] = "\n" + "=" * 80 + "\n"
+
+
+def _normalize_msg_type(field_type: str, current_pkg: str) -> str | None:
+    """Resolve a .msg field type to pkg/msg/Name, or None for primitives."""
+    base = field_type.split("<=", 1)[0]
+    if base in _ROS_PRIMITIVES:
+        return None
+    if base == "Header":
+        return "std_msgs/msg/Header"
+    parts = base.split("/")
+    if len(parts) == 3 and parts[1] == "msg":
+        return base
+    if len(parts) == 2:
+        return f"{parts[0]}/msg/{parts[1]}"
+    return f"{current_pkg}/msg/{base}"
+
+
 def _load_msg_schema_data(type_str: str) -> bytes:
-    """Read the installed ROS 2 .msg definition bytes for type_str, empty bytes when unavailable."""
+    """Build ros2msg schema bytes with recursively inlined nested MSG sections."""
     if not type_str or "/msg/" not in type_str:
         return b""
     try:
         from rosidl_runtime_py import get_interface_path
-
-        return pathlib.Path(get_interface_path(type_str)).read_bytes()
-    except (ImportError, LookupError, OSError, ValueError):
+    except ImportError:
         return b""
+
+    sections: list[str] = []
+    seen: set[str] = set()
+    pending: list[str] = [type_str]
+    while pending:
+        current = pending.pop(0)
+        if current in seen or "/msg/" not in current:
+            continue
+        seen.add(current)
+        try:
+            text = pathlib.Path(get_interface_path(current)).read_text(encoding="utf-8")
+        except (LookupError, OSError, ValueError):
+            continue
+        pkg, _sep, name = current.partition("/msg/")
+        sections.append(text if len(sections) == 0 else f"MSG: {pkg}/{name}\n{text}")
+        for raw_line in text.splitlines():
+            line = raw_line.split("#", 1)[0].strip()
+            if not line or "=" in line:
+                continue
+            match = _MSG_FIELD_LINE.match(line)
+            if match is None:
+                continue
+            nested = _normalize_msg_type(match.group(1), pkg)
+            if nested is not None and nested not in seen:
+                pending.append(nested)
+    return _MSG_SEPARATOR.join(sections).encode("utf-8")
 
 
 class EpisodeWriter:
