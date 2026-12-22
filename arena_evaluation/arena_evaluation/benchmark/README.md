@@ -141,7 +141,7 @@ episode in sim seconds against wall seconds, so the ratio is the live rtf, and e
 cell reports its wall time and the sim time its episodes consumed.
 
 A watchdog beats the runner's own event loop. After 120 s of no beat it writes one line to
-`runner.log`, SIGTERMs the arena launch process group, and
+`runner.log`, SIGTERMs the arena launch process group and the recorders' process groups, and
 exits 4. The runner exits the same way with `runner transport lost` when its own `/clock` has
 stood for 60 s while a fresh DDS participant, opened for 10 s, hears the sim's clock past it and
 its own still stands 10 s later: the

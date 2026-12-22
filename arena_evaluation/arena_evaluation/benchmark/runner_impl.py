@@ -249,10 +249,13 @@ class _RunnerEnvMixin(_RunnerHost):
                 self._run_dir.fold()
             with contextlib.suppress(OSError):
                 self._run_dir.pid_path.unlink()
+        pids = [proc.pid for proc in self._recorder_procs.values() if proc.returncode is None]
         proc = self._arena_proc
         if proc is not None and proc.poll() is None:
+            pids.append(proc.pid)
+        for pid in pids:
             with contextlib.suppress(ProcessLookupError, OSError):
-                os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+                os.killpg(os.getpgid(pid), signal.SIGTERM)
         os._exit(_HUNG_EXIT_CODE)
 
     def _on_holders(self, msg: HoldRegistry) -> None:
