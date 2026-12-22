@@ -233,3 +233,43 @@ def test_recorder_node_param_override_beats_yaml_mcap_on_failure(tmp_path: Path)
         if node is not None:
             node.destroy_node()
         rclpy.shutdown(context=ctx)
+
+
+def test_parquet_mode_ingests_episode_record_and_robot_fleet_with_real_schemas(tmp_path: Path) -> None:
+    pytest.importorskip("rosbag2_py")
+    pytest.importorskip("rclpy")
+    from arena_runtime_msgs.msg import EpisodeRecord, RobotDescriptor, RobotFleet, RobotState
+    from geometry_msgs.msg import Twist
+    from rclpy.serialization import serialize_message
+
+    from arena_evaluation.ingestion.episode_writer import EpisodeWriter
+
+    ep_dir = tmp_path / "schema_run" / "episodes" / EPISODE
+    writer = EpisodeWriter(mode="parquet")
+    writer.open_episode(ep_dir, _metadata())
+
+    episode_msg = EpisodeRecord()
+    episode_msg.episode_id = 0
+    episode_msg.world = "map_empty"
+    episode_msg.robots = ["env_0/jackal"]
+    episode_msg.outcome_state = int(EpisodeRecord.SUCCESS)
+
+    fleet_msg = RobotFleet()
+    state = RobotState()
+    descriptor = RobotDescriptor()
+    descriptor.name = "jackal"
+    descriptor.model = "jackal"
+    descriptor.ns = "env_0/jackal"
+    descriptor.frame = "env_0/jackal/base_link"
+    descriptor.base_frame = "base_link"
+    state.descriptor = descriptor
+    fleet_msg.robots = [state]
+
+    writer.write_message("/arena/env_0/arena_env_node/state/episode", EpisodeRecord, serialize_message(episode_msg), 100_000_000)
+    writer.write_message("/arena/env_0/arena_env_node/state/robots", RobotFleet, serialize_message(fleet_msg), 100_000_000)
+    writer.write_message(CMD_TOPIC, Twist, serialize_message(_twist_msg(0.5)), 200_000_000)
+    writer.close_episode(outcome_state=int(EpisodeRecord.SUCCESS))
+
+    assert (ep_dir / "robot_cmd_vel.parquet").exists()
+    assert pl.read_parquet(ep_dir / "robot_cmd_vel.parquet").height == 1
+    assert any(path.name.startswith("episode") for path in ep_dir.glob("*.parquet"))

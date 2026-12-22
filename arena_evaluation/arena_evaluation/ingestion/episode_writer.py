@@ -53,6 +53,18 @@ def _is_scan_topic(topic_name: str) -> bool:
     return stripped.endswith(("/scan", "/lidar")) or stripped in ("scan", "lidar")
 
 
+def _load_msg_schema_data(type_str: str) -> bytes:
+    """Read the installed ROS 2 .msg definition bytes for type_str, empty bytes when unavailable."""
+    if not type_str or "/msg/" not in type_str:
+        return b""
+    try:
+        from rosidl_runtime_py import get_interface_path
+
+        return pathlib.Path(get_interface_path(type_str)).read_bytes()
+    except (ImportError, LookupError, OSError, ValueError):
+        return b""
+
+
 class EpisodeWriter:
     """Writes one episode at a time in parquet, hybrid, or mcap mode alongside <name>.yaml."""
 
@@ -284,13 +296,19 @@ class EpisodeWriter:
                 continue
             if item.msg_type is None:
                 continue
-            schema = schemas.setdefault(item.type_str, Schema(id=0, name=item.type_str, encoding="ros2msg", data=b""))
+            schema = schemas.get(item.type_str)
+            if schema is None:
+                schema = Schema(id=0, name=item.type_str, encoding="ros2msg", data=_load_msg_schema_data(item.type_str))
+                schemas[item.type_str] = schema
             try:
                 body = deserialize_message(item.serialized, item.msg_type)
             except Exception as error:
                 self._log_warn(f"Failed to deserialize {item.topic_name}: {error}")
                 continue
-            ingest.route(stripped, schema, body, item.timestamp_ns)
+            try:
+                ingest.route(stripped, schema, body, item.timestamp_ns)
+            except Exception as error:
+                self._log_error(f"Failed to ingest {item.topic_name}: {error}")
 
     def _close_parquet_worker(self) -> None:
         if not self._parquet_active:
@@ -375,32 +393,32 @@ class EpisodeWriter:
 
     def _close_current_writer(self):
         """Flush, close active Parquet/MCAP/spool writers, and finalize episode metadata."""
-        self._close_parquet_worker()
+        try:
+            self._close_parquet_worker()
+        finally:
+            with self.writer_lock:
+                primary_writer = self.writer
+                spool_writer = self._spool_writer
+                self.writer = None
+                self._spool_writer = None
 
-        with self.writer_lock:
-            primary_writer = self.writer
-            spool_writer = self._spool_writer
-            self.writer = None
-            self._spool_writer = None
+            if primary_writer is None and spool_writer is None:
+                if self.current_episode_dir is not None and self.current_metadata is not None:
+                    self._finalize_episode_metadata()
+            else:
+                ep_dir = self.current_episode_dir
+                assert ep_dir is not None
+                ep_name = ep_dir.name
 
-        if primary_writer is None and spool_writer is None:
-            if self.current_episode_dir is not None and self.current_metadata is not None:
+                if primary_writer is not None:
+                    self._close_bag_and_move(primary_writer, ep_dir / ep_name, keep=True)
+
+                if spool_writer is not None:
+                    keep_spool = self.current_outcome_state in _FAILURE_OUTCOMES
+                    spool_stem = f"{ep_name}_failure" if primary_writer is not None else ep_name
+                    self._close_bag_and_move(spool_writer, ep_dir / f"{ep_name}.pending", keep=keep_spool, dest_stem=spool_stem)
+
                 self._finalize_episode_metadata()
-            return
-
-        ep_dir = self.current_episode_dir
-        assert ep_dir is not None
-        ep_name = ep_dir.name
-
-        if primary_writer is not None:
-            self._close_bag_and_move(primary_writer, ep_dir / ep_name, keep=True)
-
-        if spool_writer is not None:
-            keep_spool = self.current_outcome_state in _FAILURE_OUTCOMES
-            spool_stem = f"{ep_name}_failure" if primary_writer is not None else ep_name
-            self._close_bag_and_move(spool_writer, ep_dir / f"{ep_name}.pending", keep=keep_spool, dest_stem=spool_stem)
-
-        self._finalize_episode_metadata()
 
     def _write_serialized(self, topic_name: str, serialized_msg: bytes, timestamp_ns: int):
         """Dispatch serialized bytes to Parquet queue, primary MCAP, and/or failure spool."""
