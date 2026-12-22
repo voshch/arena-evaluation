@@ -277,6 +277,8 @@ def _recorder(record_dir: pathlib.Path, namespace: str) -> subprocess.Popen:
             f"record_data_dir:={record_dir}",
             "-p",
             "benchmark_id:=recorder_process_test",
+            "-p",
+            "record.mode:=mcap",
             "-r",
             f"__ns:={namespace}",
         ],

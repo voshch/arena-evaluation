@@ -467,12 +467,21 @@ class EpisodeWriter:
                 self.writer = None
                 self._spool_writer = None
 
-            if primary_writer is None and spool_writer is None:
+            if (primary_writer is None and spool_writer is None) or self.current_episode_dir is None:
+                if primary_writer is not None:
+                    try:
+                        primary_writer.close()
+                    except Exception as e:
+                        self._log_error(f"Error closing MCAP writer: {e}")
+                if spool_writer is not None:
+                    try:
+                        spool_writer.close()
+                    except Exception as e:
+                        self._log_error(f"Error closing failure MCAP spool: {e}")
                 if self.current_episode_dir is not None and self.current_metadata is not None:
                     self._finalize_episode_metadata()
             else:
                 ep_dir = self.current_episode_dir
-                assert ep_dir is not None
                 ep_name = ep_dir.name
 
                 if primary_writer is not None:
