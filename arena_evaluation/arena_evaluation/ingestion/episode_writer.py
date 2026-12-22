@@ -254,6 +254,11 @@ class EpisodeWriter:
             self._log_info(f"Finalized episode metadata: {self.current_metadata_path}")
         except Exception as e:
             self._log_error(f"Failed to finalize episode metadata: {e}")
+        self._fill_pending_git_state()
+
+    def _fill_pending_git_state(self) -> None:
+        """Write the git state, once read, into finalized episodes closed before it was."""
+        known = None if self.git_workspace is None else IngestionMetadata.known_git_state(self.git_workspace)
         if known is None:
             return
         for path in self._git_pending:

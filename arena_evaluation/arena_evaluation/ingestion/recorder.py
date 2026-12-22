@@ -169,6 +169,8 @@ def _state_types() -> dict[str, tuple[type, str, bool]]:
     return types
 
 
+_GIT_READ_WAIT_S = 10.0
+
 _OUTCOME_LABELS = {
     0: "QUEUED",
     1: "RUNNING",
@@ -325,7 +327,8 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
         self.workspace_dir = str(handles["workspace_dir"].value or "")
         self.git_workspace = self._metadata_workspace
         self._git_pending: list[pathlib.Path] = []
-        threading.Thread(target=IngestionMetadata.git_state, args=(self.git_workspace,), daemon=True).start()
+        self._git_reader = threading.Thread(target=IngestionMetadata.git_state, args=(self.git_workspace,), daemon=True)
+        self._git_reader.start()
         self.world_lighting = str(handles["world.lighting"].value)
         self.kg_derive = str(handles["kg.derive"].value)
         self._snapshot_worlds: set[str] = set()
@@ -1244,6 +1247,11 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
         self._log_info("Finalizing recording - closing last episode writer...")
 
         self._close_current_writer()
+        if self._git_pending:
+            self._git_reader.join(timeout=_GIT_READ_WAIT_S)
+            self._fill_pending_git_state()
+        if self._git_pending:
+            self._log_warn(f"git state still unread after {_GIT_READ_WAIT_S:.0f} s, {len(self._git_pending)} episodes keep it unknown")
 
         self._log_info(f"Recording finished. {self.episodes_recorded} episodes recorded to {self.episodes_root}")
 
