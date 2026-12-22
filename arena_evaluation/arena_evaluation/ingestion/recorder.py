@@ -1052,7 +1052,10 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
         key = (transform.frame_id, transform.child_frame_id)
         gate = self._tf_gates.get(key)
         if gate is None:
-            gate = self._tf_gates[key] = RateGate(self._tf_interval_ns(transform.child_frame_id))
+            interval_ns = self._tf_interval_ns(transform.child_frame_id)
+            if interval_ns < 0:
+                return False
+            gate = self._tf_gates[key] = RateGate(interval_ns)
         return gate.accept(transform.stamp_ns)
 
     def _tf_interval_ns(self, child_frame_id: bytes) -> int:

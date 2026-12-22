@@ -16,6 +16,7 @@ record_rates_hz:
   /tf: 20.0 # default minimum interval per (parent, child) frame pair, tf_frames overrides it per family
 
 # Per-frame minimum /tf interval in milliseconds, matched against the child frame in order.
+# 0 = every stamp; negative (e.g. -1.0) = drop unless opted in by setting >= 0.
 tf_frames:
-  - ["^body_env_\\d+_agent_\\d+$", 0.0]   # pedestrian root, every window
-  - ["_agent_\\d+$", 200.0]               # skeleton bones, 5 Hz
+  - ["^body_env_\\d+_agent_\\d+$", -1.0]  # pedestrian root (already in pedestrian_* tables)
+  - ["_agent_\\d+$", -1.0]                # skeleton bones (set e.g. 200.0 for 5 Hz)
