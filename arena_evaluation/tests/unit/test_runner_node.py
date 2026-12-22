@@ -877,3 +877,23 @@ def test_a_clock_that_moves_on_for_the_runner_too_is_no_transport_loss(tmp_path:
 
     assert _drive(tmp_path, body) == "still running"
 
+
+class _LosesFirstResult:
+    """An action client whose first result request is never answered, as when its reply is lost."""
+
+    def __init__(self) -> None:
+        self.asked = 0
+
+    async def await_result(self, goal_handle: object) -> RunEpisode.Impl.GetResultService.Response:
+        self.asked += 1
+        if self.asked == 1:
+            await asyncio.Event().wait()
+        return RunEpisode.Impl.GetResultService.Response(status=4)
+
+
+def test_a_lost_episode_result_is_asked_for_again(tmp_path: pathlib.Path):
+    async def body(runner: BenchmarkRunner) -> int:
+        response = await asyncio.wait_for(runner._await_episode_result(typing.cast(typing.Any, _LosesFirstResult()), typing.cast(typing.Any, None), 0), timeout=45.0)
+        return response.status
+
+    assert _drive(tmp_path, body) == 4

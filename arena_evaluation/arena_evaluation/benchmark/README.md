@@ -130,7 +130,9 @@ Episode budgets are sim time, enforced by the task generator through its `task.e
 The runner keeps only a stall guard: while an episode result is pending it samples the sim
 clock once a second and gives up after 60 wall seconds of a frozen clock outside a reset
 (`<env_ns>/state/resetting`), cancelling the goal exactly like the old wall-clock timeout and
-recording `episode_timeout` / `sim stalled 60s` on the step. The cancel waits at most 30 s. The cancelled episode still gets its
+recording `episode_timeout` / `sim stalled 60s` on the step. The cancel waits at most 30 s. While
+the result is pending the runner asks for it again every 30 s, so a request lost to a reconnecting
+participant does not hold the step. The cancelled episode still gets its
 `progress.csv` row: its SKIPPED `EpisodeRecord` (`outcome_info='cancelled'`), the same
 `error_kind` and `error_detail`, and the lockstep columns of its window, which name the stall.
 

@@ -52,6 +52,7 @@ from .runner_plan import (
     _HUNG_EXIT_CODE,
     _LOOP_DEADLINE_S,
     _OUTCOME_LABELS,
+    _RESULT_RETRY_S,
     _SIM_STALL_S,
     _SYSTEMIC,
     _TRANSPORT_GRACE_S,
@@ -611,23 +612,31 @@ class _RunnerEnvMixin(_RunnerHost):
         _log.info(f"[env {env_id}] stage config applied for {step.key} (episode budget {budget:.0f}s sim)")
 
     async def _await_episode_result(self, ac: ActionClientWrapper, goal_handle: ClientGoalHandle, env_id: int) -> RunEpisode.Impl.GetResultService.Response:
-        """Await an episode result with no wall ceiling, raising _SimStalled if the sim clock freezes while no env holds the sim."""
-        result_task = asyncio.ensure_future(
-            self._await_alive(
-                ac.await_result(goal_handle),
-                env_id=env_id,
-                what=f"run_episode result on env {env_id}",
+        """Await an episode result with no wall ceiling, asking again every _RESULT_RETRY_S, raising _SimStalled if the sim clock freezes while no env holds the sim."""
+
+        def request() -> asyncio.Future[RunEpisode.Impl.GetResultService.Response]:
+            return asyncio.ensure_future(
+                self._await_alive(
+                    ac.await_result(goal_handle),
+                    env_id=env_id,
+                    what=f"run_episode result on env {env_id}",
+                )
             )
-        )
+
+        result_tasks = {request()}
+        asked = time.monotonic()
         last_sim = self.sim_time.to_seconds()
         last_move = time.monotonic()
         try:
             while True:
-                done, _ = await asyncio.wait({result_task}, timeout=1.0)
-                if result_task in done:
-                    response = result_task.result()
+                done, _ = await asyncio.wait(result_tasks, timeout=1.0, return_when=asyncio.FIRST_COMPLETED)
+                if done:
+                    response = done.pop().result()
                     assert isinstance(response, RunEpisode.Impl.GetResultService.Response)
                     return response
+                if time.monotonic() - asked >= _RESULT_RETRY_S:
+                    result_tasks.add(request())
+                    asked = time.monotonic()
                 now_sim = self.sim_time.to_seconds()
                 if now_sim > last_sim or self._env_holds:
                     last_sim, last_move = now_sim, time.monotonic()
@@ -639,10 +648,10 @@ class _RunnerEnvMixin(_RunnerHost):
                         continue
                     raise _SimStalled(f"sim clock frozen for {_SIM_STALL_S:.0f}s on env {env_id}")
         finally:
-            if not result_task.done():
-                result_task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await asyncio.gather(result_task, return_exceptions=True)
+            for task in result_tasks:
+                task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await asyncio.gather(*result_tasks, return_exceptions=True)
 
     async def _spawn_and_setup_env(self, launch_step: Step, *, inactivity_timeout: float = 120.0) -> tuple[int, str] | None:
         """Spawn one env booting launch_step's world and set up its clients. Tracks active progress (log growth) and only times out if completely stalled."""
