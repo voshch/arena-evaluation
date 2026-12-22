@@ -33,6 +33,9 @@ from arena_runtime_msgs.srv import DespawnEnv, LifecycleHold, QueueEpisode, Spaw
 from rcl_interfaces.msg import Parameter, ParameterType, ParameterValue
 from rcl_interfaces.srv import GetParameters, SetParameters
 from rclpy.action.client import ClientGoalHandle
+from rclpy.executors import SingleThreadedExecutor
+from rclpy.qos import QoSProfile, ReliabilityPolicy
+from rosgraph_msgs.msg import Clock
 
 from .lockstep import LockstepSummary, format_report, format_table
 from .progress_display import BenchmarkProgressDisplay
@@ -43,6 +46,7 @@ from .runner_plan import (
     _ARENA_SIGINT_GRACE_S,
     _ARENA_SIGTERM_GRACE_S,
     _CANCEL_SETTLE_S,
+    _CLOCK_PROBE_S,
     _HEARTBEAT_S,
     _HOLD_RELEASE_TRIES,
     _HUNG_EXIT_CODE,
@@ -50,6 +54,8 @@ from .runner_plan import (
     _OUTCOME_LABELS,
     _SIM_STALL_S,
     _SYSTEMIC,
+    _TRANSPORT_GRACE_S,
+    _TRANSPORT_POLL_S,
     ARENA_NODE_FQN,
     STATE_TOPIC,
     _all_steps_grid,
@@ -163,6 +169,30 @@ else:
         pass
 
 
+def _probe_clock(timeout_s: float) -> float | None:
+    """Latest /clock a fresh DDS participant hears within timeout_s, None when it hears none."""
+    context = rclpy.Context()
+    rclpy.init(context=context)
+    executor = SingleThreadedExecutor(context=context)
+    node = rclpy.create_node("arena_benchmark_clock_probe", context=context)
+    heard: list[float] = []
+
+    def on_clock(msg: Clock) -> None:
+        heard.append(msg.clock.sec + msg.clock.nanosec * 1e-9)
+
+    try:
+        node.create_subscription(Clock, "/clock", on_clock, QoSProfile(depth=10, reliability=ReliabilityPolicy.BEST_EFFORT))
+        executor.add_node(node)
+        deadline = time.monotonic() + timeout_s
+        while len(heard) < 2 and time.monotonic() < deadline:
+            executor.spin_once(timeout_sec=0.2)
+        return max(heard, default=None)
+    finally:
+        executor.shutdown()
+        node.destroy_node()
+        context.try_shutdown()
+
+
 class _RunnerEnvMixin(_RunnerHost):
     """Services, waits, env clients and arena-runtime process lifecycle."""
 
@@ -206,9 +236,13 @@ class _RunnerEnvMixin(_RunnerHost):
 
     def _deadman(self) -> None:
         """Loop-watchdog callback: the event loop is hung, take the runtime down and exit."""
+        self._exit_hung(f"runner event loop hung for {_LOOP_DEADLINE_S:.0f}s")
+
+    def _exit_hung(self, why: str) -> typing.NoReturn:
+        """Take the runtime down and exit with the hung code, leaving the unfinished step to a resume."""
         with contextlib.suppress(OSError):
             with self._run_dir.log_path.open("a") as handle:
-                handle.write(f"benchmark: runner event loop hung for {_LOOP_DEADLINE_S:.0f}s, killing arena runtime and exiting {_HUNG_EXIT_CODE}\n")
+                handle.write(f"benchmark: {why}, killing arena runtime and exiting {_HUNG_EXIT_CODE}\n")
         if self._shared is not None:
             with contextlib.suppress(Exception):
                 self._run_dir.fold()
@@ -599,6 +633,10 @@ class _RunnerEnvMixin(_RunnerHost):
                     last_sim, last_move = now_sim, time.monotonic()
                     continue
                 if time.monotonic() - last_move >= _SIM_STALL_S:
+                    await self._exit_if_transport_lost(now_sim)
+                    if self.sim_time.to_seconds() > now_sim:
+                        last_sim, last_move = self.sim_time.to_seconds(), time.monotonic()
+                        continue
                     raise _SimStalled(f"sim clock frozen for {_SIM_STALL_S:.0f}s on env {env_id}")
         finally:
             if not result_task.done():
@@ -725,9 +763,34 @@ class _RunnerEnvMixin(_RunnerHost):
             self._sim_generation += 1
 
     async def _watch_arena_proc(self, proc: subprocess.Popen) -> None:
-        """Mark the sim dead the moment the arena launch process exits."""
-        returncode = await asyncio.get_running_loop().run_in_executor(None, proc.wait)
+        """Mark the sim dead the moment the arena launch process exits, watching the runner's own transport meanwhile."""
+        transport = asyncio.create_task(self._watch_transport(), name="runner_transport_watch")
+        try:
+            returncode = await asyncio.get_running_loop().run_in_executor(None, proc.wait)
+        finally:
+            transport.cancel()
         self._mark_sim_dead(f"arena_runtime exited rc={returncode}")
+
+    async def _watch_transport(self) -> None:
+        """Ask a fresh participant whenever the runner's clock has stood for _SIM_STALL_S."""
+        last_sim, last_move = self.sim_time.to_seconds(), time.monotonic()
+        while True:
+            await asyncio.sleep(_TRANSPORT_POLL_S)
+            now_sim = self.sim_time.to_seconds()
+            if now_sim != last_sim:
+                last_sim, last_move = now_sim, time.monotonic()
+            elif time.monotonic() - last_move >= _SIM_STALL_S:
+                await self._exit_if_transport_lost(now_sim)
+                last_move = time.monotonic()
+
+    async def _exit_if_transport_lost(self, runner_sim: float) -> None:
+        """Exit hung when a fresh participant hears the sim's clock past the runner's own, which still stands at `runner_sim` _TRANSPORT_GRACE_S later."""
+        probed = await asyncio.to_thread(_probe_clock, _CLOCK_PROBE_S)
+        if probed is None or probed <= runner_sim:
+            return
+        await asyncio.sleep(_TRANSPORT_GRACE_S)
+        if self.sim_time.to_seconds() == runner_sim:
+            self._exit_hung(f"runner transport lost: its /clock stands at {runner_sim:.3f} s while a fresh participant hears {probed:.3f} s")
 
     def _close_arena_log(self) -> None:
         if self._arena_log_file is not None:
@@ -1105,7 +1168,7 @@ class _RunnerExecMixin(_RunnerExecHost):
                     await self._release_recorder_hold(env_id)
                     _log.warning(f"[{ep_idx + 1}/{step.episodes}] {step.key} env={env_id} SIM STALLED for {_SIM_STALL_S:.0f}s; cancelling and advancing")
                     try:
-                        await self.await_ros(goal_handle.cancel_goal_async())
+                        await asyncio.wait_for(self.await_ros(goal_handle.cancel_goal_async()), timeout=_CANCEL_SETTLE_S)
                         await asyncio.wait_for(
                             self._await_alive(
                                 ac.await_result(goal_handle),

@@ -130,7 +130,7 @@ Episode budgets are sim time, enforced by the task generator through its `task.e
 The runner keeps only a stall guard: while an episode result is pending it samples the sim
 clock once a second and gives up after 60 wall seconds of a frozen clock outside a reset
 (`<env_ns>/state/resetting`), cancelling the goal exactly like the old wall-clock timeout and
-recording `episode_timeout` / `sim stalled 60s` on the step. The cancelled episode still gets its
+recording `episode_timeout` / `sim stalled 60s` on the step. The cancel waits at most 30 s. The cancelled episode still gets its
 `progress.csv` row: its SKIPPED `EpisodeRecord` (`outcome_info='cancelled'`), the same
 `error_kind` and `error_detail`, and the lockstep columns of its window, which name the stall.
 
@@ -139,7 +139,12 @@ episode in sim seconds against wall seconds, so the ratio is the live rtf, and e
 cell reports its wall time and the sim time its episodes consumed.
 
 A watchdog beats the runner's own event loop. After 120 s of no beat it writes one line to
-`runner.log`, SIGTERMs the arena launch process group and exits 4.
+`runner.log`, SIGTERMs the arena launch process group, and
+exits 4. The runner exits the same way with `runner transport lost` when its own `/clock` has
+stood for 60 s while a fresh DDS participant, opened for 10 s, hears the sim's clock past it and
+its own still stands 10 s later: the
+runner's participant no longer receives (a Fast DDS 2.14 deadlock between its event and receive
+threads does that for good), and a resume reruns the unfinished step.
 
 A shutdown that hangs exits at 81 s with a stack dump on stderr.
 
@@ -179,7 +184,7 @@ their full names. A file with the older `tm_robots`, `tm_obstacles`, `tm_modules
 robots or obstacles mode `m` becoming `task.<m>.<leaf>`.
 
 Exit codes: `0` ok, `1` systemic abort, `2` config error or crash, `3` lockstep, strict or
-efficacy verdict, `4` runner hung (deadman), `130` interrupted.
+efficacy verdict, `4` runner hung (deadman or transport lost), `130` interrupted.
 
 ## Programmatic Usage
 
