@@ -13,6 +13,7 @@ import pathlib
 import re
 import shlex
 import subprocess
+import sys
 import threading
 import time
 import typing
@@ -27,6 +28,7 @@ if typing.TYPE_CHECKING:
     from arena_runtime.env.task_layer import TaskLayer
 
 CALL_TIMEOUT_S = 20.0
+CHECK_TIMEOUT_S = 120.0
 VIEWPORT_TTL_S = 10.0
 OPTIONS_TTL_S = 60.0
 CATALOG_TTL_S = 60.0
@@ -37,6 +39,29 @@ HOLD_REASON = "dashboard"
 MAX_SPAWN = 16
 _CONFIG_NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_./-]*$")
 _LAUNCH_TOKEN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*:=")
+
+
+def _require_built_interfaces() -> None:
+    """Refuse a start as `arena evaluation benchmark` does while a message package the runner needs is not built from its definitions."""
+    arena_dir = os.environ.get("ARENA_DIR")
+    if not arena_dir or not (pathlib.Path(arena_dir) / "_meta" / "arena_cli" / "check_interfaces.py").is_file():
+        return
+    meta = str(pathlib.Path(arena_dir) / "_meta")
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, [meta, os.environ.get("PYTHONPATH")]))}
+    try:
+        result = subprocess.run(
+            [sys.executable, "-m", "arena_cli.check_interfaces", "arena_evaluation"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=CHECK_TIMEOUT_S,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise ControlError(503, f"the stale message check did not finish within {CHECK_TIMEOUT_S:g} s", "start the run with arena evaluation benchmark") from exc
+    if result.returncode:
+        message, _, hint = result.stderr.strip().partition("\n")
+        raise ControlError(409, message, hint or None)
 
 
 def _int(body: dict[str, typing.Any], name: str, default: int, low: int, high: int) -> int:
@@ -417,6 +442,7 @@ class RuntimeBridge:
                 "a runtime is up on this ROS domain, the benchmark starts its own",
                 "stop the runtime first (Stop on the Targets page, or arena runtime down)",
             )
+        _require_built_interfaces()
         log_dir = data_root / ".web"
         log_dir.mkdir(parents=True, exist_ok=True)
         log = log_dir / f"{run_id}.log"

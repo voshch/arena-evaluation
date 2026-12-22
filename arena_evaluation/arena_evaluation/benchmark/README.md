@@ -130,7 +130,9 @@ Episode budgets are sim time, enforced by the task generator through its `task.e
 The runner keeps only a stall guard: while an episode result is pending it samples the sim
 clock once a second and gives up after 60 wall seconds of a frozen clock outside a reset
 (`<env_ns>/state/resetting`), cancelling the goal exactly like the old wall-clock timeout and
-recording `episode_timeout` / `sim stalled 60s` on the step. The cancelled episode still gets its
+recording `episode_timeout` / `sim stalled 60s` on the step. The cancel waits at most 30 s. While
+the result is pending the runner asks for it again every 30 s, so a request lost to a reconnecting
+participant does not hold the step. The cancelled episode still gets its
 `progress.csv` row: its SKIPPED `EpisodeRecord` (`outcome_info='cancelled'`), the same
 `error_kind` and `error_detail`, and the lockstep columns of its window, which name the stall.
 
@@ -139,7 +141,12 @@ episode in sim seconds against wall seconds, so the ratio is the live rtf, and e
 cell reports its wall time and the sim time its episodes consumed.
 
 A watchdog beats the runner's own event loop. After 120 s of no beat it writes one line to
-`runner.log`, SIGTERMs the arena launch process group and exits 4.
+`runner.log`, SIGTERMs the arena launch process group and the recorders' process groups, and
+exits 4. The runner exits the same way with `runner transport lost` when its own `/clock` has
+stood for 60 s while a fresh DDS participant, opened for 10 s, hears the sim's clock past it and
+its own still stands 10 s later: the
+runner's participant no longer receives (a Fast DDS 2.14 deadlock between its event and receive
+threads does that for good), and a resume reruns the unfinished step.
 
 A shutdown that hangs exits at 81 s with a stack dump on stderr.
 
@@ -179,7 +186,7 @@ their full names. A file with the older `tm_robots`, `tm_obstacles`, `tm_modules
 robots or obstacles mode `m` becoming `task.<m>.<leaf>`.
 
 Exit codes: `0` ok, `1` systemic abort, `2` config error or crash, `3` lockstep, strict or
-efficacy verdict, `4` runner hung (deadman), `130` interrupted.
+efficacy verdict, `4` runner hung (deadman or transport lost), `130` interrupted.
 
 ## Programmatic Usage
 
@@ -226,7 +233,8 @@ env when a viewport captures (`dashboard_runtime.py`). Control requests are POST
 publishes `/arena/benchmark/state` the page only watches, every control answers 409. The page
 keeps its Activity list in the browser's local storage across reloads. With `--runtime` the runs
 page also starts a benchmark (suite, contest, run id, launch args): `benchmark` detached on the
-server's ROS domain, refused while a runtime or another runner is up there, its console in
+server's ROS domain, refused while a runtime or another runner is up there or a message package
+it needs is stale (the check of `arena evaluation benchmark`), its console in
 `<data_root>/.web/<run_id>.log`.
 `--port 0` binds a free port and prints it, `--exit-on-eof` stops the server when stdin closes.
 

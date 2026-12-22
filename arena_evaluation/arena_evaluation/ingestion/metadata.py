@@ -4,10 +4,14 @@ import datetime
 import os
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 from arena_evaluation.storage.planner_names import split_planner_name
 from arena_evaluation.storage.schemas import RunMetadata
+
+_GIT_STATE: dict[str, tuple[str | None, bool]] = {}
+_GIT_STATE_LOCK = threading.Lock()
 
 
 class IngestionMetadata:
@@ -40,6 +44,20 @@ class IngestionMetadata:
             return len(result.stdout.strip()) > 0
         except Exception:
             return False
+
+    @staticmethod
+    def git_state(workspace_dir: str) -> tuple[str | None, bool]:
+        """Commit and dirty flag of the Arena checkout behind `workspace_dir`, read once per process."""
+        git_workspace = IngestionMetadata.resolve_git_workspace(workspace_dir)
+        with _GIT_STATE_LOCK:
+            if git_workspace not in _GIT_STATE:
+                _GIT_STATE[git_workspace] = (IngestionMetadata.get_git_sha(git_workspace), IngestionMetadata.is_git_dirty(git_workspace))
+            return _GIT_STATE[git_workspace]
+
+    @staticmethod
+    def known_git_state(workspace_dir: str) -> tuple[str | None, bool] | None:
+        """What git_state read for the checkout behind `workspace_dir`, None while no read has finished."""
+        return _GIT_STATE.get(IngestionMetadata.resolve_git_workspace(workspace_dir))
 
     @staticmethod
     def resolve_git_workspace(workspace_dir: str) -> str:
@@ -79,11 +97,12 @@ class IngestionMetadata:
         agent_name: str = "",
         simulator: str = "",
         physics: str = "",
+        git: tuple[str | None, bool | None] | None = None,
     ) -> RunMetadata:
-        """Create metadata for a single episode (new flat structure)."""
+        """Create metadata for a single episode, reading the git state of `workspace_dir` unless `git` gives it."""
 
         fallback_lp, fallback_ip = split_planner_name(planner)
-        git_workspace = IngestionMetadata.resolve_git_workspace(workspace_dir)
+        git_sha, git_dirty = git if git is not None else IngestionMetadata.git_state(workspace_dir)
         return RunMetadata(
             benchmark_id=benchmark_id,
             planner=planner,
@@ -101,8 +120,8 @@ class IngestionMetadata:
             physics=physics,
             task_generator_episode_id=task_generator_episode_id,
             recording_started_at=datetime.datetime.now(datetime.UTC).isoformat(),
-            arena_git_sha=IngestionMetadata.get_git_sha(git_workspace),
-            arena_git_dirty=IngestionMetadata.is_git_dirty(git_workspace),
+            arena_git_sha=git_sha,
+            arena_git_dirty=git_dirty,
             python_version=sys.version.split()[0],
             ros_distro=os.environ.get("ROS_DISTRO", "unknown"),
             env_ns_root=env_ns_root,

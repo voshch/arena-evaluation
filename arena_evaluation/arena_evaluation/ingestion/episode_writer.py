@@ -18,6 +18,7 @@ import rosbag2_py
 from ament_index_python.packages import get_package_share_directory
 from arena_runtime_msgs.msg import EpisodeRecord
 
+from arena_evaluation.ingestion.metadata import IngestionMetadata
 from arena_evaluation.ingestion.topics import RecordingMode, parse_recording_mode
 from arena_evaluation.processing.mcap_reader import _Ingest, align_to_environment, recorded_base_frames
 from arena_evaluation.processing.telemetry.messages import env_id_in, robot_id_of, topic_parts
@@ -170,6 +171,8 @@ class EpisodeWriter:
         self.last_recorded_times: dict[str, int] = {}
         self._write_drop_count = 0
         self._write_success_count = 0
+        self.git_workspace: str | None = None
+        self._git_pending: list[pathlib.Path] = []
 
         self._parquet_queue: queue.Queue[_QueuedMessage | object] | None = None
         self._parquet_thread: threading.Thread | None = None
@@ -590,6 +593,12 @@ class EpisodeWriter:
         """Update episode yaml with final recording stats after writer is closed."""
         if self.current_metadata is None or self.current_metadata_path is None:
             return
+        known = None if self.git_workspace is None else IngestionMetadata.known_git_state(self.git_workspace)
+        if self.current_metadata.arena_git_dirty is None:
+            if known is not None:
+                self.current_metadata.arena_git_sha, self.current_metadata.arena_git_dirty = known
+            else:
+                self._git_pending.append(self.current_metadata_path)
         try:
             self.current_metadata.recording_ended_at = datetime.now(UTC).isoformat()
             self.current_metadata.pedsim_available = any("arena_peds" in t or "agent_states" in t for t in self.recorded_topics)
@@ -598,3 +607,18 @@ class EpisodeWriter:
             self._log_info(f"Finalized episode metadata: {self.current_metadata_path}")
         except Exception as e:
             self._log_error(f"Failed to finalize episode metadata: {e}")
+        self._fill_pending_git_state()
+
+    def _fill_pending_git_state(self) -> None:
+        """Write the git state, once read, into finalized episodes closed before it was."""
+        known = None if self.git_workspace is None else IngestionMetadata.known_git_state(self.git_workspace)
+        if known is None:
+            return
+        for path in self._git_pending:
+            try:
+                metadata = MetadataWriter.read(path)
+                metadata.arena_git_sha, metadata.arena_git_dirty = known
+                MetadataWriter.write(metadata, path)
+            except Exception as e:
+                self._log_error(f"Failed to add the git state to {path}: {e}")
+        self._git_pending.clear()

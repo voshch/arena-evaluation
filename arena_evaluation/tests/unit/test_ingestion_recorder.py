@@ -40,6 +40,7 @@ from arena_runtime_msgs.msg import (
 from geometry_msgs.msg import TransformStamped, Twist
 from tf2_msgs.msg import TFMessage
 
+from arena_evaluation.ingestion.metadata import IngestionMetadata
 from arena_evaluation.ingestion.recorder import DataRecorderNode
 from arena_evaluation.storage.schemas import RunMetadata
 
@@ -799,6 +800,28 @@ def test_update_metadata_from_episode_populates_fields(make_node, tmp_path):
         "task.explore.model": "turtlebot3",
     }
     assert yaml.safe_load((tmp_path / "episode.yaml").read_text())["map"] == "hospital_1"
+
+
+def test_finalize_writes_the_git_state_into_episodes_closed_before_it_was_read(make_node, tmp_path):
+    repo = tmp_path / "ws" / "src" / "Arena"
+    repo.mkdir(parents=True)
+    git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run([*git, "init", "-q"], check=True)
+    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "a"], check=True)
+    sha = subprocess.run([*git, "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+    release = threading.Event()
+    node = make_node(git_workspace=str(tmp_path / "ws"), current_metadata=_make_run_metadata(), current_metadata_path=tmp_path / "episode.yaml")
+    node._git_reader = threading.Thread(target=lambda: release.wait(5) and IngestionMetadata.git_state(str(tmp_path / "ws")), daemon=True)
+    node._git_reader.start()
+
+    node._finalize_episode_metadata()
+    assert "arena_git_sha" not in yaml.safe_load((tmp_path / "episode.yaml").read_text())
+    release.set()
+    node.finalize()
+
+    recorded = yaml.safe_load((tmp_path / "episode.yaml").read_text())
+    assert (recorded["arena_git_sha"], recorded["arena_git_dirty"]) == (sha, False)
+    assert node._git_pending == []
 
 
 def test_update_metadata_from_episode_write_failure_logged(make_node, tmp_path):
