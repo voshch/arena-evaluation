@@ -393,8 +393,9 @@ def test_clock_backward_jump_clears_the_tf_frame_state(make_node):
 
 def test_register_topic_fallback_to_str_when_no_module(make_node):
     node = make_node()
-    node._register_topic("/mystery", object())
-    assert node._topic_registry["/mystery"].type == str(object())
+    mystery = object()
+    node._register_topic("/mystery", mystery)
+    assert node._topic_registry["/mystery"].type == str(mystery)
 
 
 def test_write_to_bag_at_noop_when_shutting_down(make_node, tmp_path):
