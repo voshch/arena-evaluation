@@ -337,6 +337,9 @@ def cli_main(argv: list[str] | None = None) -> int:
             if simulator is not None:
                 arena_passthrough["sim"] = simulator
             if physics is not None:
+                given = arena_passthrough.get("sim.physics") or physics
+                if given != physics:
+                    _log.warning(f"sim.physics:={given} ignored, run {resume_id!r} resumes on its own sim.physics:={physics}")
                 arena_passthrough["sim.physics"] = physics
             arena_passthrough = runner_plan.with_recorded_args(arena_passthrough, manifest)
             runner_plan._warn_config_drift(manifest)

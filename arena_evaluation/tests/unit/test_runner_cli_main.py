@@ -178,6 +178,17 @@ def test_resume_replays_the_stored_config_and_marks_the_progress_log(
     assert "# resumed at " in (tmp_path / "20261013-000000-basic-basic" / "progress.csv").read_text()
 
 
+@pytest.mark.parametrize(("given", "warned"), [("mujoco", True), ("gazebo", False), (None, False)])
+def test_resume_warns_when_given_another_physics_simulator_than_the_run(tmp_path: pathlib.Path, capfd: pytest.CaptureFixture[str], given: str | None, warned: bool):
+    RunDir.create(tmp_path, "gazebo_run", _manifest("gazebo_run", [])).progress.close()
+
+    assert cli_main(["--data-root", str(tmp_path), "--resume", "gazebo_run", *([f"sim.physics:={given}"] if given else [])]) == 2
+
+    err = capfd.readouterr().err
+    assert "empty grid" in err
+    assert ("sim.physics:=mujoco ignored, run 'gazebo_run' resumes on its own sim.physics:=gazebo" in err) is warned
+
+
 @pytest.mark.skipif(not os.environ.get("ARENA_LANE"), reason="needs a runner inside a lane")
 def test_shared_resume_opens_the_lane_files_of_the_run(tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]):
     RunDir.create(tmp_path, "shared", _manifest("shared", [])).progress.close()
