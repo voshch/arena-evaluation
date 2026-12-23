@@ -52,6 +52,7 @@ from .runner_plan import (
     _HUNG_EXIT_CODE,
     _LOOP_DEADLINE_S,
     _OUTCOME_LABELS,
+    _RECORDER_CLOSE_S,
     _RESULT_RETRY_S,
     _SIM_STALL_S,
     _SYSTEMIC,
@@ -80,6 +81,7 @@ from .runner_plan import (
     group_pending,
     pick_block,
     preload_targets,
+    recorder_args,
     resolve_planner_identity,
     robot_has_depth_camera,
     scripted_driver_failure,
@@ -1383,6 +1385,7 @@ class _RunnerExecMixin(_RunnerExecHost):
             "-p",
             f"is_reference:={str(step.is_reference).lower()}",
         ]
+        arguments += recorder_args(self._arena_passthrough)
         if step.reference_type:
             arguments += ["-p", f"reference_type:={_yaml_str(step.reference_type)}"]
         arguments += [
@@ -1419,11 +1422,14 @@ class _RunnerExecMixin(_RunnerExecHost):
         if process is None:
             return
         try:
-            os.killpg(os.getpgid(process.pid), signal.SIGINT)
-            await asyncio.wait_for(process.wait(), timeout=2.0)
-        except Exception:
+            os.killpg(process.pid, signal.SIGINT)
+            await asyncio.wait_for(process.wait(), timeout=_RECORDER_CLOSE_S)
+        except ProcessLookupError:
+            _log.warning(f"recorder {process.pid} was already gone before it was stopped (exit code {process.returncode})")
+        except Exception as exc:
+            _log.warning(f"killing recorder {process.pid}, which did not close within {_RECORDER_CLOSE_S:.0f} s of SIGINT: {exc!r}")
             with contextlib.suppress(Exception):
-                os.killpg(os.getpgid(process.pid), signal.SIGKILL)
+                os.killpg(process.pid, signal.SIGKILL)
 
     async def _run_group_queue(
         self,

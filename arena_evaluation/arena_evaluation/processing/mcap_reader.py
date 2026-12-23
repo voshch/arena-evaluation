@@ -8,7 +8,7 @@ import pathlib
 import re
 import typing
 from collections import defaultdict
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 
 import numpy as np
 import polars as pl
@@ -53,7 +53,7 @@ from arena_evaluation.storage.schemas import TopicBundle
 
 if typing.TYPE_CHECKING:
     from arena_runtime_msgs.msg import RobotFleet
-    from mcap.records import Schema
+    from mcap.records import Channel, Message, Schema
     from tf2_msgs.msg import TFMessage
 
 _log = logging.getLogger(__name__)
@@ -96,10 +96,10 @@ def recorded_base_frames(run_dir: pathlib.Path) -> frozenset[str]:
     return frozenset(names) or LEGACY_BASE_FRAMES
 
 
-def _run_dir_of(recording: pathlib.Path) -> pathlib.Path:
+def run_dir_of(recording: pathlib.Path) -> pathlib.Path:
     """The run folder whose `robots/` holds a recording's caps snapshots."""
     folder = recording if recording.is_dir() else recording.parent
-    return folder.parent.parent if folder.parent.name == "episodes" else folder
+    return next((parent.parent for parent in folder.parents if parent.name == "episodes"), folder)
 
 
 def anchor_at(anchors: list[Anchor], t_ns: int) -> tuple[float, float]:
@@ -149,7 +149,9 @@ class MCAPReader:
         *,
         flush_rows: int = FLUSH_ROW_LIMIT,
         environment: str | None = None,
+        unclosed: bool = False,
     ) -> None:
+        self._unclosed = unclosed
         self._flush_rows = flush_rows
         self._environment = environment
         self.data_path = data_path
@@ -165,7 +167,7 @@ class MCAPReader:
         for path in files:
             if not path.exists():
                 raise FileNotFoundError(f"MCAP file not found: {path}")
-        base_frames = recorded_base_frames(_run_dir_of(self.data_path.resolve()))
+        base_frames = recorded_base_frames(run_dir_of(self.data_path.resolve()))
         ingest = _Ingest(
             TableSink(out_dir, flush_rows=self._flush_rows),
             environment=self._environment,
@@ -179,11 +181,25 @@ class MCAPReader:
         align_to_environment(out_dir, ingest.pedestrian_frames(), base_frames)
         return load_bundles(out_dir)
 
+    def _messages(self, handle: typing.BinaryIO, path: pathlib.Path) -> Iterator[tuple[Schema | None, Channel, Message]]:
+        """The messages of a recording in file order, those of an unclosed one up to where it breaks off."""
+        messages = NonSeekingReader(handle).iter_messages(log_time_order=False)
+        last_ns = None
+        try:
+            for schema, channel, message in messages:
+                last_ns = message.log_time
+                yield schema, channel, message
+        except Exception:
+            if not self._unclosed or handle.read(1):
+                raise
+            until = "holds no complete message" if last_ns is None else f"read up to sim time {last_ns / 1e9:.2f} s"
+            _log.warning(f"{path}: the recorder never closed this recording, {until}")
+
     def _stream(self, path: pathlib.Path, ingest: _Ingest) -> None:
         factory = DecoderFactory()
         decoders: dict[int, Decoder | None] = {}
         with path.open("rb") as handle:
-            for schema, channel, message in NonSeekingReader(handle).iter_messages(log_time_order=False):
+            for schema, channel, message in self._messages(handle, path):
                 if schema is None:
                     continue
                 if message.channel_id not in decoders:

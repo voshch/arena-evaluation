@@ -14,7 +14,6 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any, Final, TypedDict, Unpack
 
 import rclpy
-import rosbag2_py
 import yaml
 from ament_index_python.packages import get_package_share_directory
 from arena_rclpy_mixins.params import Param, Range, declare
@@ -229,6 +228,7 @@ class _RecorderConfig(TypedDict, total=False):
     mcap_topics: list[str]
     record_rates_hz: dict[str, float]
     tf_frames: list[tuple[str, float]]
+    tables_skip_tf_frames: list[str]
     optional_topics: list[str]
 
 
@@ -333,9 +333,7 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
         self.reference_type = ref_type if ref_type else None
         self._episode_id_offset = int(handles["episode_id_offset"].value or 0)
         self.workspace_dir = str(handles["workspace_dir"].value or "")
-        self.git_workspace = self._metadata_workspace
-        self._git_pending: list[pathlib.Path] = []
-        self._git_reader = threading.Thread(target=IngestionMetadata.git_state, args=(self.git_workspace,), daemon=True)
+        self._git_reader = threading.Thread(target=IngestionMetadata.git_state, args=(self._metadata_workspace,), daemon=True)
         self._git_reader.start()
         self.world_lighting = str(handles["world.lighting"].value)
         self.kg_derive = str(handles["kg.derive"].value)
@@ -363,13 +361,13 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
         self.record_rates_hz = self.config.get("record_rates_hz", {})
         self.tf_frames = [(re.compile(pattern), float(ms)) for pattern, ms in self.config.get("tf_frames", [])]
         mode_override = str(handles["record.mode"].value or "").strip()
-        resolved_mode = parse_recording_mode(mode_override) if mode_override else self.config.get("record_mode", RecordingMode.PARQUET)
+        resolved_mode = parse_recording_mode(mode_override) if mode_override else self.config.get("record_mode", RecordingMode.MCAP)
         mcap_on_failure_handle = declare(
             self,
             Param[bool](
                 "record.mcap_on_failure",
                 bool(self.config.get("mcap_on_failure", False)),
-                description="Spool raw CDR to a pending MCAP and keep it only on FAILED/FATAL episodes.",
+                description="Keep the raw recording of episodes that did not end in SUCCESS or SKIPPED, in parquet and hybrid mode.",
             ),
         )
         EpisodeWriter.__init__(
@@ -378,8 +376,9 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
             mode=resolved_mode,
             mcap_topics=self.config.get("mcap_topics", ()),
             mcap_on_failure=bool(mcap_on_failure_handle.value),
-            environment=env_namespace.rsplit("/", 1)[0] or None,
+            tables_skip_tf_frames=self.config.get("tables_skip_tf_frames", ()),
         )
+        self.git_workspace = self._metadata_workspace
 
         self._log_info(f"Recorder ready. Episodes root: {self.episodes_root}")
         self._log_info(f"planner={self.planner!r} stage={self.stage!r} map={self.map_name!r} benchmark_id={self.benchmark_id!r}")
@@ -388,18 +387,10 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
         self._pre_clock_buffer = []
         self._clock_received_count = 0
         self._throttle_gates: dict[str, RateGate] = {}
-        self.writer_lock = threading.Lock()
         # guards the tf frame-family state against the start_episode service callback group
         self._tf_lock = threading.Lock()
         self._tf_gates: dict[tuple[bytes, bytes], RateGate] = {}
         self._tf_intervals_ns: dict[bytes, int] = {}
-        self.writer: rosbag2_py.SequentialWriter | None = None
-        self.topics_metadata: dict[str, rosbag2_py.TopicMetadata] = {}
-        self._topic_registry: dict[str, rosbag2_py.TopicMetadata] = {}
-        self._write_drop_count = 0
-        self._write_success_count = 0
-        self._pre_episode_buffer = []
-        self.latched_topic_names = set()
 
         self.qos = QoSProfile(
             reliability=QoSReliabilityPolicy.BEST_EFFORT,
@@ -424,7 +415,6 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
         self._runner_driven = False
         self._record_history: dict[int, dict[int, EpisodeRecord]] = {}
         self._written_records: set[tuple[int, int]] = set()
-        self.recorded_topics: set[str] = set()
         self._recorded_rows: dict[str, RecordedTopic] = {}
         self._unresolved_types: set[str] = set()
 
@@ -791,6 +781,7 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
             return recorded
         if self.current_metadata is not None and self.current_metadata_path is not None:
             try:
+                self.current_outcome_state = outcome_state
                 self.current_metadata.outcome_state = outcome_state
                 self.current_metadata.outcome_info = outcome_info
                 MetadataWriter.write(self.current_metadata, self.current_metadata_path)
@@ -1058,10 +1049,7 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
         key = (transform.frame_id, transform.child_frame_id)
         gate = self._tf_gates.get(key)
         if gate is None:
-            interval_ns = self._tf_interval_ns(transform.child_frame_id)
-            if interval_ns < 0:
-                return False
-            gate = self._tf_gates[key] = RateGate(interval_ns)
+            gate = self._tf_gates[key] = RateGate(self._tf_interval_ns(transform.child_frame_id))
         return gate.accept(transform.stamp_ns)
 
     def _tf_interval_ns(self, child_frame_id: bytes) -> int:
@@ -1254,11 +1242,12 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
         if "record_frequencies" in config:
             raise ValueError("data_recorder_config.yaml still sets record_frequencies, which the recorder no longer reads: replace it with record_rates_hz (exact topic name -> rate in Hz, 0 = unthrottled) and rebuild arena_evaluation so the installed share copy is refreshed")
         return {
-            "record_mode": parse_recording_mode(config.get("record_mode", RecordingMode.PARQUET)),
+            "record_mode": parse_recording_mode(config.get("record_mode", RecordingMode.MCAP)),
             "mcap_on_failure": bool(config.get("mcap_on_failure", False)),
             "mcap_topics": list(config.get("mcap_topics") or []),
             "record_rates_hz": _checked_rates(config.get("record_rates_hz") or {}),
             "tf_frames": list(config.get("tf_frames") or []),
+            "tables_skip_tf_frames": list(config.get("tables_skip_tf_frames") or []),
             "optional_topics": list(config.get("optional_topics") or []),
         }
 

@@ -41,6 +41,7 @@ from rcl_interfaces.msg import Parameter, ParameterType, ParameterValue
 from rclpy.qos import QoSDurabilityPolicy, QoSProfile, QoSReliabilityPolicy
 
 from ..ingestion.metadata import IngestionMetadata
+from ..ingestion.topics import parse_recording_mode
 from ..storage.config_layout import CONFIG_KINDS, bundle_config_file
 from ..storage.planner_names import split_planner_name
 from .config import Contest, Contestant, Suite, stage_modes
@@ -57,6 +58,7 @@ SIM_STATE_TOPIC = "/arena/state/sim"
 ARENA_NODE_FQN = "/arena"
 
 _CANCEL_SETTLE_S = 30.0
+_RECORDER_CLOSE_S = 20.0
 _CLOCK_PROBE_S = 10.0
 _TRANSPORT_POLL_S = 5.0
 _TRANSPORT_GRACE_S = 10.0
@@ -217,6 +219,38 @@ def cell_verdict(result: StepResult) -> str:
 def _yaml_str(value: object) -> str:
     """value as a quoted YAML string, so a ros-args parameter stays a string whatever it looks like."""
     return json.dumps(str(value))
+
+
+def recorder_args(launch_args: typing.Mapping[str, str]) -> list[str]:
+    """The ros-args of the recorder for the `record.*` keys a run sets."""
+    arguments: list[str] = []
+    if mode := launch_args.get("record.mode"):
+        arguments += ["-p", f"record.mode:={_yaml_str(mode)}"]
+    if on_failure := launch_args.get("record.mcap_on_failure"):
+        arguments += ["-p", f"record.mcap_on_failure:={on_failure.lower()}"]
+    return arguments
+
+
+def recording_problems(launch_args: typing.Mapping[str, str]) -> list[str]:
+    """What is wrong with the `record.*` keys of a run."""
+    problems: list[str] = []
+    if mode := launch_args.get("record.mode"):
+        try:
+            parse_recording_mode(mode)
+        except ValueError as error:
+            problems.append(f"record.mode: {error}")
+    if (on_failure := launch_args.get("record.mcap_on_failure", "")).lower() not in ("", "true", "false"):
+        problems.append(f"record.mcap_on_failure: {on_failure!r} is neither true nor false")
+    return problems
+
+
+def with_recorded_args(launch_args: typing.Mapping[str, str], manifest: Manifest) -> dict[str, str]:
+    """launch_args with the `record.*` keys of the run's manifest in place of its own."""
+    wanted = {key: value for key, value in launch_args.items() if key.startswith("record.")}
+    stored = {key: str(value) for key, value in manifest.launch_args.items() if key.startswith("record.")}
+    if wanted and wanted != stored:
+        _log.warning(f"{wanted} ignored, run {manifest.run_id} records with {stored or 'the defaults'}")
+    return {**{key: value for key, value in launch_args.items() if key not in wanted}, **stored}
 
 
 class _WithSteps(typing.Protocol):

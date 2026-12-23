@@ -46,6 +46,7 @@ from arena_evaluation.processing.scoped_evaluator import (
 from arena_evaluation.processing.world_geometry import benchmark_world_geometry
 from arena_evaluation.storage.attempts import superseded_episodes, unrecorded_steps
 from arena_evaluation.storage.contracts import enforce_benchmark_contract
+from arena_evaluation.storage.episode_lock import is_recording
 from arena_evaluation.storage.exceptions import MetricInputError
 from arena_evaluation.storage.folder_manager import FolderManager
 from arena_evaluation.storage.layout import (
@@ -914,24 +915,32 @@ class ProcessingPipeline:
         self.workers = (os.cpu_count() or 1) if (workers is None or workers < 1) else workers
 
     def extract_episode(self, ep: EpisodeDescriptor, force_extract: bool = False) -> dict[str, TopicBundle] | None:
-        """Extract topics from a single episode MCAP into episode_dir/topics/."""
+        """Extract a single episode's recording into episode_dir/topics/, which a parquet recording already holds."""
         episode_dir = pathlib.Path(ep.episode_dir)
         mcap_path = self.folder_manager.mcap_path_for_episode(episode_dir)
         topics_dir = self.folder_manager.extracted_topics_path_for_episode(episode_dir)
 
-        if not mcap_path.exists():
-            _log.warning(f"episode_{ep.episode_id:03d} ({ep.planner}/{ep.stage}): no MCAP found, so it is not extracted")
+        if is_recording(episode_dir):
+            _log.warning(f"episode_{ep.episode_id:03d} ({ep.planner}/{ep.stage}): still being recorded, so it is not extracted")
             return None
-
         if not force_extract and TopicParquetStore.is_current(topics_dir):
             bundles = TopicParquetStore.read(topics_dir)
             if bundles:
                 return bundles
 
+        unclosed = None if mcap_path.exists() else self.folder_manager.unclosed_recording(episode_dir, earlier_attempts=not TopicParquetStore.is_complete(topics_dir))
+        if unclosed is None and not mcap_path.exists():
+            if TopicParquetStore.is_complete(topics_dir):
+                if not TopicParquetStore.is_current(topics_dir):
+                    _log.warning(f"episode_{ep.episode_id:03d} ({ep.planner}/{ep.stage}): tables recorded in an older layout and no raw recording to extract them from again")
+                return TopicParquetStore.read(topics_dir)
+            _log.warning(f"episode_{ep.episode_id:03d} ({ep.planner}/{ep.stage}): no recording found, so it is not extracted")
+            return None
+
         with _phase_context(self.profiler, "extract"):
             if topics_dir.exists():
                 shutil.rmtree(topics_dir)
-            bundles = MCAPReader(mcap_path).read(topics_dir)
+            bundles = MCAPReader(unclosed or mcap_path, unclosed=unclosed is not None).read(topics_dir)
             TopicParquetStore.mark_complete(topics_dir)
             return bundles
 
@@ -1120,7 +1129,7 @@ class ProcessingPipeline:
                 metadata,
                 _metadata_robot(metadata),
                 "no_recording",
-                "no MCAP or empty extraction",
+                "no recording or empty extraction",
             )
 
         with _phase_context(self.profiler, "process"):

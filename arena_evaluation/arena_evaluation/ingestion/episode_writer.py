@@ -12,25 +12,34 @@ import threading
 from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Final
+from typing import TYPE_CHECKING, Final
 
 import rosbag2_py
+import yaml
 from ament_index_python.packages import get_package_share_directory
 from arena_runtime_msgs.msg import EpisodeRecord
 
+from arena_evaluation.ingestion import tf_cdr
 from arena_evaluation.ingestion.metadata import IngestionMetadata
 from arena_evaluation.ingestion.topics import RecordingMode, parse_recording_mode
-from arena_evaluation.processing.mcap_reader import _Ingest, align_to_environment, recorded_base_frames
+from arena_evaluation.processing.mcap_reader import _Ingest, align_to_environment, recorded_base_frames, run_dir_of
+from arena_evaluation.processing.parquet_store import TopicParquetStore
 from arena_evaluation.processing.telemetry.messages import env_id_in, robot_id_of, topic_parts
 from arena_evaluation.processing.telemetry.sensors import ScanRecorder
 from arena_evaluation.processing.telemetry.writer import FLUSH_ROW_LIMIT, TableSink
+from arena_evaluation.storage import episode_lock
+from arena_evaluation.storage.folder_manager import SIDECAR_DIR, SPOOL_SUFFIX, TOPICS_DIR
 from arena_evaluation.storage.manifest import MetadataWriter
 from arena_evaluation.storage.schemas import RunMetadata
 
+if TYPE_CHECKING:
+    from mcap.records import Schema
+
 _log = logging.getLogger(__name__)
 
-_FAILURE_OUTCOMES: Final[frozenset[int]] = frozenset({int(EpisodeRecord.FAILED), int(EpisodeRecord.FATAL)})
+_KEPT_WITHOUT_RAW: Final[frozenset[int]] = frozenset({int(EpisodeRecord.SUCCESS), int(EpisodeRecord.SKIPPED)})
 _LASER_SCAN_TYPE: Final[str] = "sensor_msgs/msg/LaserScan"
+_TF_TYPE: Final[str] = "tf2_msgs/msg/TFMessage"
 _QUEUE_STOP: Final[object] = object()
 
 
@@ -143,7 +152,7 @@ class EpisodeWriter:
         mcap_on_failure: bool = False,
         flush_rows: int = FLUSH_ROW_LIMIT,
         queue_size: int = 8192,
-        environment: str | None = None,
+        tables_skip_tf_frames: Collection[str] = (),
     ):
         self.base_dir = base_dir if base_dir is not None else get_package_share_directory("arena_evaluation")
         self.recording_mode: RecordingMode = parse_recording_mode(mode)
@@ -151,7 +160,7 @@ class EpisodeWriter:
         self.mcap_on_failure: bool = bool(mcap_on_failure)
         self._flush_rows = flush_rows
         self._queue_size = queue_size
-        self._environment = environment
+        self._skipped_frames = tuple(re.compile(pattern) for pattern in tables_skip_tf_frames)
 
         self.current_episode_dir: pathlib.Path | None = None
         self.current_metadata_path: pathlib.Path | None = None
@@ -171,6 +180,7 @@ class EpisodeWriter:
         self.last_recorded_times: dict[str, int] = {}
         self._write_drop_count = 0
         self._write_success_count = 0
+        self._episode_lock: int | None = None
         self.git_workspace: str | None = None
         self._git_pending: list[pathlib.Path] = []
 
@@ -180,20 +190,19 @@ class EpisodeWriter:
         self._parquet_sink: TableSink | None = None
         self._parquet_base_frames: frozenset[str] = frozenset()
         self._parquet_active = False
+        self._parquet_failure: str | None = None
 
     def _uses_parquet(self) -> bool:
-        return self.recording_mode in (RecordingMode.PARQUET, RecordingMode.HYBRID)
+        return self.recording_mode is not RecordingMode.MCAP
 
     def _uses_primary_mcap(self) -> bool:
         if self.recording_mode is RecordingMode.MCAP:
             return True
         return self.recording_mode is RecordingMode.HYBRID and bool(self.mcap_topics)
 
-    def _uses_failure_spool(self) -> bool:
-        return self.mcap_on_failure and self.recording_mode is not RecordingMode.MCAP
-
     def _episode_open(self) -> bool:
-        return self.writer is not None or self._spool_writer is not None or self._parquet_active
+        """Whether every message of the current episode reaches a raw recording on disk."""
+        return (self._spool_writer if self._uses_parquet() else self.writer) is not None
 
     def open_episode(self, episode_dir: pathlib.Path, metadata: RunMetadata) -> None:
         """Open episode_dir for writing, metadata is finalized and written on close."""
@@ -227,6 +236,7 @@ class EpisodeWriter:
         self._write_drop_count = 0
         self.recorded_topics = set()
         self.current_outcome_state = None
+        self._parquet_failure = None
 
         ep_dir.mkdir(parents=True, exist_ok=True)
         try:
@@ -234,13 +244,20 @@ class EpisodeWriter:
         except Exception:
             pass
 
+        self._release_episode()
+        self._episode_lock = episode_lock.hold(ep_dir)
         self.current_episode_dir = ep_dir
         self.current_metadata_path = ep_dir / f"{ep_dir.name}.yaml"
 
-    def _mcap_storage_config(self) -> str:
-        mcap_config_path = os.path.join(self.base_dir, "config", "mcap_writer_options.yaml")
+    def _release_episode(self) -> None:
+        if self._episode_lock is not None:
+            os.close(self._episode_lock)
+            self._episode_lock = None
+
+    def _mcap_storage_config(self, options: str) -> str:
+        mcap_config_path = os.path.join(self.base_dir, "config", options)
         if not os.path.exists(mcap_config_path):
-            self._log_warn("mcap_writer_options.yaml not found - recording without compression")
+            self._log_warn(f"{options} not found - recording without compression")
             return ""
         return mcap_config_path
 
@@ -250,7 +267,7 @@ class EpisodeWriter:
             storage_id="mcap",
             max_bagfile_size=0,
             max_cache_size=0,
-            storage_config_uri=self._mcap_storage_config(),
+            storage_config_uri=self._mcap_storage_config("mcap_spool_options.yaml" if bag_dir.name.endswith(SPOOL_SUFFIX) else "mcap_writer_options.yaml"),
         )
         converter_options = rosbag2_py.ConverterOptions(
             input_serialization_format="cdr",
@@ -260,46 +277,50 @@ class EpisodeWriter:
         writer.open(storage_options, converter_options)
         return writer
 
+    def _open_bag_at(self, bag_dir: pathlib.Path, what: str) -> rosbag2_py.SequentialWriter | None:
+        """Open a bag in a fresh bag_dir, None when it cannot be opened."""
+        self._keep_unclosed(bag_dir)
+        self._log_info(f"Opening {what}: uri={bag_dir}")
+        try:
+            return self._open_bag(bag_dir)
+        except Exception as e:
+            self._log_error(f"Failed to open {what} at {bag_dir}: {e}")
+            return None
+
+    def _keep_unclosed(self, directory: pathlib.Path) -> None:
+        """Rename what an earlier recorder left in the episode out of the way."""
+        if not directory.exists():
+            return
+        index = 0
+        while (kept := directory.with_name(f"{directory.name}_unclosed_{index}")).exists():
+            index += 1
+        directory.rename(kept)
+        self._log_warn(f"{directory.parent.name} held {directory.name} of an earlier recorder, kept as {kept.name}")
+
     def _open_writer(self):
-        """Open configured Parquet, MCAP, and failure-spool writers and flush the pre-episode buffer."""
+        """Open the bags and tables of the recording mode and flush the pre-episode buffer."""
         ep_dir = self.current_episode_dir
         assert ep_dir is not None
         ep_name = ep_dir.name
         self.last_recorded_times = {}
 
+        primary = spool = None
+        self._keep_unclosed(ep_dir / TOPICS_DIR)
         if self._uses_parquet():
-            self._open_parquet_worker(ep_dir)
-
-        if self._uses_primary_mcap():
-            bag_dir = ep_dir / ep_name
-            if bag_dir.exists():
-                index = 0
-                while (kept := ep_dir / f"{ep_name}_unclosed_{index}").exists():
-                    index += 1
-                bag_dir.rename(kept)
-                self._log_warn(f"{ep_name} held a bag an earlier recorder left unclosed, kept as {kept.name}")
-            self._log_info(f"Opening MCAP writer for {ep_name}: uri={bag_dir}")
-            try:
-                with self.writer_lock:
-                    self.writer = self._open_bag(bag_dir)
-                    self.topics_metadata = {}
-                self._log_info(f"MCAP writer opened for {ep_name}")
-            except Exception as e:
-                self._log_error(f"Failed to open MCAP writer for {ep_name}: {e}")
-                self.writer = None
-
-        if self._uses_failure_spool():
-            spool_dir = ep_dir / f"{ep_name}.pending"
-            if spool_dir.exists():
-                shutil.rmtree(spool_dir, ignore_errors=True)
-            try:
-                with self.writer_lock:
-                    self._spool_writer = self._open_bag(spool_dir)
-                    self._spool_topics_metadata = {}
-                self._log_info(f"Failure MCAP spool opened for {ep_name}: uri={spool_dir}")
-            except Exception as e:
-                self._log_error(f"Failed to open failure MCAP spool for {ep_name}: {e}")
-                self._spool_writer = None
+            for leftover in (ep_dir / SIDECAR_DIR, *sorted(ep_dir.glob("*.mcap"))):
+                self._keep_unclosed(leftover)
+            spool = self._open_bag_at(ep_dir / f"{ep_name}{SPOOL_SUFFIX}", "MCAP spool")
+            if spool is not None:
+                if self._uses_primary_mcap():
+                    primary = self._open_bag_at(ep_dir / SIDECAR_DIR, "MCAP sidecar")
+                self._open_parquet_worker(ep_dir)
+        else:
+            primary = self._open_bag_at(ep_dir / ep_name, "MCAP writer")
+        with self.writer_lock:
+            self.writer = primary
+            self._spool_writer = spool
+            self.topics_metadata = {}
+            self._spool_topics_metadata = {}
 
         if self._episode_open() and self._pre_episode_buffer:
             self._log_info(f"Flushing {len(self._pre_episode_buffer)} pre-episode buffered messages to writer")
@@ -309,10 +330,9 @@ class EpisodeWriter:
                 self._write_serialized(topic_name, serialized_msg, timestamp_ns)
 
     def _open_parquet_worker(self, ep_dir: pathlib.Path) -> None:
-        run_dir = ep_dir.parent.parent if ep_dir.parent.name == "episodes" else ep_dir.parent
-        base_frames = recorded_base_frames(run_dir)
-        sink = TableSink(ep_dir, flush_rows=self._flush_rows)
-        ingest = _Ingest(sink, environment=self._environment, base_frames=base_frames)
+        base_frames = recorded_base_frames(run_dir_of(ep_dir))
+        sink = TableSink(ep_dir / TOPICS_DIR, flush_rows=self._flush_rows)
+        ingest = _Ingest(sink, base_frames=base_frames)
         work_queue: queue.Queue[_QueuedMessage | object] = queue.Queue(maxsize=self._queue_size)
 
         self._parquet_base_frames = base_frames
@@ -336,56 +356,62 @@ class EpisodeWriter:
         ingest: _Ingest,
         sink: TableSink,
     ) -> None:
+        """Write queued messages into the tables until the stop marker, dropping the rest once one fails."""
         from mcap.records import Schema
-        from rclpy.serialization import deserialize_message
 
         schemas: dict[str, Schema] = {}
         scan_recorder = ScanRecorder(sink)
-        while True:
-            item = work_queue.get()
-            if item is _QUEUE_STOP:
-                return
+        while (item := work_queue.get()) is not _QUEUE_STOP:
             assert isinstance(item, _QueuedMessage)
-            stripped = item.topic_name.strip("/")
-            if _is_scan_topic(stripped) and item.type_str == _LASER_SCAN_TYPE:
-                env_id = env_id_in(stripped) or self._environment
-                if env_id is None:
-                    continue
-                robot_id = robot_id_of(topic_parts(stripped), env_id)
-                try:
-                    scan_recorder.record_cdr(
-                        t_ns=item.timestamp_ns,
-                        env_id=env_id,
-                        robot_id=robot_id,
-                        raw=item.serialized,
-                    )
-                except Exception as error:
-                    self._log_warn(f"Failed to summarize LaserScan CDR on {item.topic_name}: {error}")
-                continue
-            if item.msg_type is None:
-                continue
-            schema = schemas.get(item.type_str)
-            if schema is None:
-                schema = Schema(id=0, name=item.type_str, encoding="ros2msg", data=_load_msg_schema_data(item.type_str))
-                schemas[item.type_str] = schema
-            try:
-                body = deserialize_message(item.serialized, item.msg_type)
-            except Exception as error:
-                self._log_warn(f"Failed to deserialize {item.topic_name}: {error}")
+            if self._parquet_failure is not None:
                 continue
             try:
-                ingest.route(stripped, schema, body, item.timestamp_ns)
+                if item.type_str not in schemas:
+                    schemas[item.type_str] = Schema(id=0, name=item.type_str, encoding="ros2msg", data=_load_msg_schema_data(item.type_str))
+                self._ingest_message(item, schemas[item.type_str], ingest, scan_recorder)
             except Exception as error:
-                self._log_error(f"Failed to ingest {item.topic_name}: {error}")
+                self._fail_tables(f"{item.topic_name} at {item.timestamp_ns} ns: {error!r}")
+
+    def _ingest_message(self, item: _QueuedMessage, schema: Schema, ingest: _Ingest, scan_recorder: ScanRecorder) -> None:
+        from rclpy.serialization import deserialize_message
+
+        topic = item.topic_name.strip("/")
+        if not ingest.accepts(topic, schema):
+            return
+        env_id = env_id_in(topic)
+        if _is_scan_topic(topic) and item.type_str == _LASER_SCAN_TYPE and env_id is not None:
+            robot_id = robot_id_of(topic_parts(topic), env_id)
+            scan_recorder.record_cdr(t_ns=item.timestamp_ns, env_id=env_id, robot_id=robot_id, raw=item.serialized)
+            return
+        raw = item.serialized
+        if item.type_str == _TF_TYPE and self._skipped_frames:
+            transforms = tf_cdr.transforms(raw)
+            kept = [transform for transform in transforms if not self._skips_frame(transform.child_frame_id.decode())]
+            if not kept:
+                return
+            if len(kept) < len(transforms):
+                raw = tf_cdr.message(raw, kept)
+        if item.msg_type is None:
+            raise TypeError(f"unknown message type {item.type_str!r}")
+        ingest.route(topic, schema, deserialize_message(raw, item.msg_type), item.timestamp_ns)
+
+    def _skips_frame(self, child_frame: str) -> bool:
+        return any(pattern.search(child_frame) for pattern in self._skipped_frames)
+
+    def _fail_tables(self, reason: str) -> None:
+        """Give up the live tables of the episode, whose recording is its raw spool from here on."""
+        if self._parquet_failure is None:
+            self._parquet_failure = reason
+            self._log_error(f"Live tables given up, the raw recording is kept instead: {reason}")
 
     def _close_parquet_worker(self) -> None:
+        """Finish the live tables and stamp them as a complete extraction, or remove them once they failed."""
         if not self._parquet_active:
             return
-        work_queue = self._parquet_queue
-        thread = self._parquet_thread
-        ingest = self._parquet_ingest
+        work_queue, thread, ingest = self._parquet_queue, self._parquet_thread, self._parquet_ingest
         ep_dir = self.current_episode_dir
         base_frames = self._parquet_base_frames
+        assert work_queue is not None and thread is not None and ingest is not None and ep_dir is not None
 
         self._parquet_active = False
         self._parquet_queue = None
@@ -393,109 +419,91 @@ class EpisodeWriter:
         self._parquet_ingest = None
         self._parquet_sink = None
 
-        if work_queue is not None:
-            work_queue.put(_QUEUE_STOP)
-        if thread is not None:
-            thread.join()
-        if ingest is not None:
+        work_queue.put(_QUEUE_STOP)
+        thread.join()
+        topics_dir = ep_dir / TOPICS_DIR
+        try:
             ingest.finish()
-            if ep_dir is not None:
-                align_to_environment(ep_dir, ingest.pedestrian_frames(), base_frames)
+            if self._parquet_failure is None:
+                if recorded_base_frames(run_dir_of(ep_dir)) != base_frames:
+                    raise RuntimeError("a robot with another base frame joined during the episode")
+                align_to_environment(topics_dir, ingest.pedestrian_frames(), base_frames)
+                TopicParquetStore.mark_complete(topics_dir)
+        except Exception as error:
+            self._fail_tables(repr(error))
+        if self._parquet_failure is not None:
+            shutil.rmtree(topics_dir, ignore_errors=True)
 
-    def _close_bag_and_move(
-        self,
-        writer: rosbag2_py.SequentialWriter,
-        inner_dir: pathlib.Path,
-        *,
-        keep: bool,
-        dest_stem: str | None = None,
-    ) -> None:
+    def _close_bag(self, writer: rosbag2_py.SequentialWriter, bag_dir: pathlib.Path) -> None:
         try:
             writer.close()
         except Exception as e:
-            self._log_error(f"Error closing MCAP writer: {e}")
+            self._write_drop_count += 1
+            self._log_error(f"Error closing MCAP writer of {bag_dir.name}: {e}")
 
-        if not inner_dir.is_dir():
+    def _merge_bag_metadata(self, bag_dir: pathlib.Path) -> None:
+        """Take the message counts of a closed bag over into the episode metadata."""
+        rosbag_meta = bag_dir / "metadata.yaml"
+        if not rosbag_meta.exists():
             return
-        ep_dir = self.current_episode_dir
-        assert ep_dir is not None
-        ep_name = ep_dir.name
-        target_stem = dest_stem if dest_stem is not None else ep_name
+        try:
+            bag_info = yaml.safe_load(rosbag_meta.read_text()).get("rosbag2_bagfile_information", {})
+            if self.current_metadata is not None:
+                self.current_metadata.rosbag2_message_count = bag_info.get("message_count")
+                self.current_metadata.rosbag2_topics = bag_info.get("topics_with_message_count")
+        except Exception as e:
+            self._log_error(f"Failed to merge rosbag metadata: {e}")
 
-        if not keep:
-            shutil.rmtree(inner_dir, ignore_errors=True)
-            self._log_info(f"Deleted failure MCAP spool {inner_dir.name}")
-            return
-
-        for mcap_file in sorted(inner_dir.glob("*.mcap")):
-            dest = ep_dir / f"{target_stem}.mcap"
+    def _publish_bag(self, bag_dir: pathlib.Path, ep_dir: pathlib.Path) -> None:
+        """Move a closed bag up as the episode's MCAP and remove its directory."""
+        for mcap_file in sorted(bag_dir.glob("*.mcap")):
+            dest = ep_dir / f"{ep_dir.name}.mcap"
             if dest.exists():
-                dest = ep_dir / f"{target_stem}_{mcap_file.stem}.mcap"
+                dest = ep_dir / f"{ep_dir.name}_{mcap_file.stem}.mcap"
             try:
                 shutil.move(str(mcap_file), str(dest))
                 self._log_info(f"Flattened {mcap_file.name} -> {dest.name}")
             except Exception as e:
                 self._log_error(f"Failed to flatten {mcap_file}: {e}")
-
-        rosbag_meta = inner_dir / "metadata.yaml"
-        if rosbag_meta.exists():
-            try:
-                import yaml
-
-                with open(rosbag_meta) as f:
-                    bag_info = yaml.safe_load(f).get("rosbag2_bagfile_information", {})
-
-                if self.current_metadata is not None:
-                    self.current_metadata.rosbag2_message_count = bag_info.get("message_count")
-                    self.current_metadata.rosbag2_topics = bag_info.get("topics_with_message_count")
-                    self._log_info("Merged rosbag2 metadata into episode metadata.")
-
-                rosbag_meta.unlink()
-            except Exception as e:
-                self._log_error(f"Failed to merge rosbag metadata: {e}")
-
         try:
-            inner_dir.rmdir()
-        except Exception as e:
-            self._log_warn(f"Failed to remove inner dir {inner_dir.name}: {e}")
+            (bag_dir / "metadata.yaml").unlink(missing_ok=True)
+            bag_dir.rmdir()
+        except OSError as e:
+            self._log_warn(f"Failed to remove {bag_dir.name}: {e}")
 
     def _close_current_writer(self):
-        """Flush, close active Parquet/MCAP/spool writers, and finalize episode metadata."""
-        try:
+        """Close the open episode, keeping its raw spool unless the tables hold it completely, and finalize its metadata."""
+        with self.writer_lock:
+            primary, spool = self.writer, self._spool_writer
+            self.writer = None
+            self._spool_writer = None
+        if primary is None and spool is None:
+            return
+        ep_dir = self.current_episode_dir
+        if ep_dir is None:
+            for writer in (primary, spool):
+                if writer is not None:
+                    self._close_bag(writer, pathlib.Path("bag"))
+            return
+
+        if primary is not None:
+            bag_dir = ep_dir / (SIDECAR_DIR if spool is not None else ep_dir.name)
+            self._close_bag(primary, bag_dir)
+            if spool is None:
+                self._merge_bag_metadata(bag_dir)
+                self._publish_bag(bag_dir, ep_dir)
+        if spool is not None:
+            spool_dir = ep_dir / f"{ep_dir.name}{SPOOL_SUFFIX}"
+            self._close_bag(spool, spool_dir)
+            self._merge_bag_metadata(spool_dir)
             self._close_parquet_worker()
-        finally:
-            with self.writer_lock:
-                primary_writer = self.writer
-                spool_writer = self._spool_writer
-                self.writer = None
-                self._spool_writer = None
-
-            if (primary_writer is None and spool_writer is None) or self.current_episode_dir is None:
-                if primary_writer is not None:
-                    try:
-                        primary_writer.close()
-                    except Exception as e:
-                        self._log_error(f"Error closing MCAP writer: {e}")
-                if spool_writer is not None:
-                    try:
-                        spool_writer.close()
-                    except Exception as e:
-                        self._log_error(f"Error closing failure MCAP spool: {e}")
-                if self.current_episode_dir is not None and self.current_metadata is not None:
-                    self._finalize_episode_metadata()
+            wanted = self.mcap_on_failure and self.current_outcome_state not in _KEPT_WITHOUT_RAW
+            if self._parquet_failure is not None or wanted:
+                self._publish_bag(spool_dir, ep_dir)
             else:
-                ep_dir = self.current_episode_dir
-                ep_name = ep_dir.name
-
-                if primary_writer is not None:
-                    self._close_bag_and_move(primary_writer, ep_dir / ep_name, keep=True)
-
-                if spool_writer is not None:
-                    keep_spool = self.current_outcome_state in _FAILURE_OUTCOMES
-                    spool_stem = f"{ep_name}_failure" if primary_writer is not None else ep_name
-                    self._close_bag_and_move(spool_writer, ep_dir / f"{ep_name}.pending", keep=keep_spool, dest_stem=spool_stem)
-
-                self._finalize_episode_metadata()
+                shutil.rmtree(spool_dir, ignore_errors=True)
+        self._finalize_episode_metadata()
+        self._release_episode()
 
     def _write_serialized(self, topic_name: str, serialized_msg: bytes, timestamp_ns: int):
         """Dispatch serialized bytes to Parquet queue, primary MCAP, and/or failure spool."""
@@ -511,7 +519,8 @@ class EpisodeWriter:
                 self._log_warn(f"DROP (writer=None) topic={topic_name} drop_count={self._write_drop_count}")
             return
 
-        if self._parquet_active and self._parquet_queue is not None:
+        work_queue = self._parquet_queue
+        if work_queue is not None and self._parquet_failure is None:
             meta = self._topic_registry.get(topic_name)
             type_str = meta.type if meta is not None else ""
             item = _QueuedMessage(
@@ -522,12 +531,9 @@ class EpisodeWriter:
                 timestamp_ns=timestamp_ns,
             )
             try:
-                self._parquet_queue.put_nowait(item)
-                wrote = True
+                work_queue.put_nowait(item)
             except queue.Full:
-                self._write_drop_count += 1
-                if self._write_drop_count <= 10 or self._write_drop_count % 100 == 0:
-                    self._log_warn(f"DROP (parquet queue full) topic={topic_name} drop_count={self._write_drop_count}")
+                self._fail_tables(f"the queue of {self._queue_size} messages was full")
 
         write_primary = self.writer is not None and (self.recording_mode is RecordingMode.MCAP or _topic_matches(topic_name, self.mcap_topics))
         write_spool = self._spool_writer is not None
@@ -540,6 +546,7 @@ class EpisodeWriter:
                         self.writer.write(stripped, serialized_msg, timestamp_ns)  # pyright: ignore[reportArgumentType]
                         wrote = True
                     except Exception as e:
+                        self._write_drop_count += 1
                         self._log_error(f"WRITE ERROR topic={topic_name} ts={timestamp_ns} err={e}")
                 if write_spool and self._spool_writer is not None:
                     try:
@@ -547,6 +554,7 @@ class EpisodeWriter:
                         self._spool_writer.write(stripped, serialized_msg, timestamp_ns)  # pyright: ignore[reportArgumentType]
                         wrote = True
                     except Exception as e:
+                        self._write_drop_count += 1
                         self._log_error(f"SPOOL WRITE ERROR topic={topic_name} ts={timestamp_ns} err={e}")
 
         if wrote:
@@ -603,6 +611,9 @@ class EpisodeWriter:
             self.current_metadata.recording_ended_at = datetime.now(UTC).isoformat()
             self.current_metadata.pedsim_available = any("arena_peds" in t or "agent_states" in t for t in self.recorded_topics)
             self.current_metadata.recorded_topics = sorted(self.recorded_topics)
+            self.current_metadata.recording_mode = self.recording_mode.value
+            self.current_metadata.dropped_messages = self._write_drop_count
+            self.current_metadata.tables_failure = self._parquet_failure
             MetadataWriter.write(self.current_metadata, self.current_metadata_path)
             self._log_info(f"Finalized episode metadata: {self.current_metadata_path}")
         except Exception as e:
