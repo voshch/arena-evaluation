@@ -178,6 +178,12 @@ task parameters changed mid-episode, a failed elevator teleport) is compromised.
 ends in `integrity=[...]`, its `progress.csv` row carries the reasons as a JSON list in the last
 column, `integrity` (`[]` when intact), and the run ends with a `benchmark: compromised episodes`
 table (contestant, compromised count, episodes run) when at least one episode was compromised.
+Processing ranks such an episode out under `invalid_reason` `incomplete_recording`, except for
+the reason `unjudged <total> s in <n> gaps, largest <gap> s`, the sim time the judge's ticks could
+not cover: it ranks the episode out as `unjudged_ticks` only above `UNJUDGED_TOTAL_LIMIT_S` (1 s)
+in total or `UNJUDGED_GAP_LIMIT_S` (0.5 s) in one gap ([validity.py](../processing/validity.py)),
+below both the episode stays rankable and keeps the reason, and the triage analysis counts the
+episodes left out per reason.
 A `progress.csv` written under an older header is rewritten under the current columns when a
 runner opens it. The `modes` column holds the selection as a JSON mapping of axis to mode names and
 `params_json` the effective params of the selected modes as a JSON list of `{name, value}` under

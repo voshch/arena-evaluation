@@ -49,6 +49,7 @@ NULL_REASON_MEANINGS: Final[Mapping[str, str]] = {
 INVALID_EPISODE_REASONS: Final[Mapping[str, str]] = {
     "pose_teleport": "the ground-truth pose jumps faster than any robot can move, so the trajectory is not physical",
     "incomplete_recording": "the recording has no terminal outcome or reports lost sections",
+    "unjudged_ticks": "the judge left more of the episode unjudged than the unjudged limits allow",
     "simulator_error": "the simulator ended the episode with FATAL",
     "missing_stream:<topic>": "a stream the metric needs was not recorded",
     "reference_exceeds_path": "the reference geodesic is longer than the travelled path, so path efficiency is out of range",

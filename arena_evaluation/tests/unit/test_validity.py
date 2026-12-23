@@ -47,6 +47,24 @@ def test_every_defect_is_listed_once() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("reason", "why"),
+    [
+        ("unjudged 0.90 s in 3 gaps, largest 0.40 s", None),
+        ("unjudged 1.20 s in 4 gaps, largest 0.40 s", "unjudged_ticks"),
+        ("unjudged 0.60 s in 1 gaps, largest 0.60 s", "unjudged_ticks"),
+    ],
+)
+def test_unjudged_sim_time_ranks_an_episode_out_only_above_its_limits(reason: str, why: str | None) -> None:
+    assert episode_validity(robot_tracks=_tracks([0.0, 0.1]), outcome_state=RANKABLE_OUTCOME, integrity=(reason,)) == (why is None, None if why is None else invalid_episode(why))
+
+
+def test_an_unjudged_reason_beside_another_reason_keeps_both_defects() -> None:
+    _, reason = episode_validity(robot_tracks=_tracks([0.0, 0.1]), outcome_state=RANKABLE_OUTCOME, integrity=("robot moved by hand", "unjudged 2.00 s in 1 gaps, largest 2.00 s"))
+
+    assert reason == f"{invalid_episode('incomplete_recording')};{invalid_episode('unjudged_ticks')}"
+
+
 def test_a_short_track_has_no_teleport() -> None:
     assert teleport_reason(_tracks([0.0])) is None
 

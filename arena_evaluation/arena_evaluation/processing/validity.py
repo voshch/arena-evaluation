@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from typing import Final
 
@@ -13,6 +14,8 @@ from arena_evaluation.storage.registry import INVALID_EPISODE_REASONS, NullReaso
 
 __all__ = [
     "ROBOT_TRACKS_TOPIC",
+    "UNJUDGED_GAP_LIMIT_S",
+    "UNJUDGED_TOTAL_LIMIT_S",
     "episode_validity",
     "invalid_episode",
     "teleport_reason",
@@ -23,6 +26,13 @@ ROBOT_TRACKS_TOPIC: Final[str] = "robot_tracks"
 #: ``arena_runtime_msgs/EpisodeRecord`` terminal states: 2 SUCCESS, 3 FAILED, 4 SKIPPED, 5 FATAL.
 RANKABLE_OUTCOME_STATES: Final[frozenset[int]] = frozenset({2, 3})
 FATAL_OUTCOME_STATE: Final[int] = 5
+
+#: Unjudged sim time of one episode, in total and in its largest gap, above which it is unrankable, below both it stays rankable and flagged.
+UNJUDGED_TOTAL_LIMIT_S: Final[float] = 1.0
+UNJUDGED_GAP_LIMIT_S: Final[float] = 0.5
+
+#: The integrity reason ``arena_runtime``'s env node records for the ticks no sample covered.
+_UNJUDGED_REASON: Final[re.Pattern[str]] = re.compile(r"^unjudged (?P<total>[0-9.]+) s in [0-9]+ gaps, largest (?P<largest>[0-9.]+) s$")
 
 
 def invalid_episode(why: str) -> str:
@@ -77,7 +87,10 @@ def episode_validity(
     if outcome_state not in RANKABLE_OUTCOME_STATES:
         why = "simulator_error" if outcome_state == FATAL_OUTCOME_STATE else "incomplete_recording"
         defects[invalid_episode(why)] = None
-    if integrity:
+    unjudged = [match for reason in integrity if (match := _UNJUDGED_REASON.match(reason)) is not None]
+    if len(unjudged) < len(integrity):
         defects[invalid_episode("incomplete_recording")] = None
+    if any(float(match["total"]) > UNJUDGED_TOTAL_LIMIT_S or float(match["largest"]) > UNJUDGED_GAP_LIMIT_S for match in unjudged):
+        defects[invalid_episode("unjudged_ticks")] = None
     reason = ";".join(defects) or None
     return not reason, reason
