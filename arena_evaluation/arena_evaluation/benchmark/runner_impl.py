@@ -19,6 +19,7 @@ import rclpy
 from arena_evaluation_msgs.msg import BenchmarkState
 from arena_evaluation_msgs.srv import RecordEpisode
 from arena_rclpy_mixins import ActionClientWrapper, ClientWrapper
+from arena_rclpy_mixins.stop_budget import child_grace_s
 from arena_runtime.env.stream_watch import ENV_FAULT
 from arena_runtime.env.task_layer import decode_modes, task_layer
 from arena_runtime_msgs.action import RunEpisode
@@ -1532,7 +1533,8 @@ class _RunnerExecMixin(_RunnerExecHost):
                 if keep_alive:
                     _log.info(f"--noexit: keeping env {env_id} alive after last group {rep_step.key}")
                 else:
-                    await self._best_effort_despawn(env_id, 2.0)
+                    task = asyncio.current_task()
+                    await self._best_effort_despawn(env_id, child_grace_s() if task is not None and task.cancelling() else 2.0)
         return False
 
     def _publish_state(self, results: typing.Mapping[str, StepResult], steps_total: int) -> None:

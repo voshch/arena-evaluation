@@ -22,6 +22,7 @@ from ament_index_python.packages import (
     PackageNotFoundError,
     get_package_share_directory,
 )
+from arena_rclpy_mixins.stop_budget import MARGIN_S, launch_sigterm_timeout, parent_teardown_timeout_s
 from arena_runtime.env.constants import Constants
 from arena_runtime.env.task_layer import (
     TM_AXES,
@@ -67,7 +68,7 @@ _TRANSPORT_GRACE_S = 10.0
 _RESULT_RETRY_S = 30.0
 _HOLD_RELEASE_TRIES = 3
 _HEARTBEAT_S = 30.0
-_ARENA_SIGINT_GRACE_S = 15.0
+_ARENA_SIGINT_GRACE_S = float(launch_sigterm_timeout(parent_teardown_timeout_s())) + MARGIN_S
 _ARENA_SIGTERM_GRACE_S = 5.0
 _ARENA_ORPHAN_GRACE_S = 1.0
 _SIM_STALL_S = 60.0
