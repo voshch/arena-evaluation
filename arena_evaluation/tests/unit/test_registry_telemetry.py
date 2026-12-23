@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pyarrow as pa
+import pytest
 
 from arena_evaluation.storage.registry import TableKind, registered_tables
 
@@ -192,6 +193,12 @@ _EXPECTED: dict[str, tuple[tuple[str, pa.DataType, bool], ...]] = {
         ("ramp_s", pa.float64(), True),
         ("turn_radius_m", pa.float64(), True),
     ),
+    "robot_hearing_search_state": (
+        ("t_ns", pa.int64(), False),
+        ("env_id", pa.string(), True),
+        ("robot_id", pa.string(), True),
+        ("state", pa.string(), True),
+    ),
     "robot_ref": (
         ("t_ns", pa.int64(), False),
         ("env_id", pa.string(), True),
@@ -358,6 +365,7 @@ _EXPECTED: dict[str, tuple[tuple[str, pa.DataType, bool], ...]] = {
         ("path_length_m", pa.float64(), True),
         ("start_t_ns", pa.int64(), True),
         ("phases_yaml", pa.string(), True),
+        ("tasks_json", pa.string(), True),
         ("params_yaml", pa.string(), True),
         ("conditions_yaml", pa.string(), True),
         ("world", pa.string(), True),
@@ -458,3 +466,13 @@ _EXPECTED: dict[str, tuple[tuple[str, pa.DataType, bool], ...]] = {
 
 def _telemetry_tables() -> dict[str, type]:
     return {table.table_name: table for table in registered_tables() if table.table_kind is TableKind.TELEMETRY}
+
+
+def test_every_pinned_telemetry_table_is_declared() -> None:
+    assert set(_telemetry_tables()) == set(_EXPECTED)
+
+
+@pytest.mark.parametrize("name", sorted(_EXPECTED))
+def test_telemetry_arrow_schema_is_pinned(name: str) -> None:
+    expected = pa.schema([pa.field(column, dtype, nullable=nullable) for column, dtype, nullable in _EXPECTED[name]])
+    assert _telemetry_tables()[name].arrow_schema() == expected
