@@ -1,6 +1,13 @@
 max_episodes: 1000 # terminates simulation upon reaching xth episode
 max_time: 12000 # terminates simulation after x seconds
 
+# Recording mode: mcap (default, every message raw), parquet (tables), or hybrid (tables + raw mcap_topics).
+record_mode: mcap
+# When true, parquet and hybrid keep the raw recording of every episode that did not end in SUCCESS or SKIPPED.
+mcap_on_failure: false
+# Rules as in record.topics, choosing the recorded topics written raw to <episode>/sidecar in hybrid mode.
+mcap_topics: []
+
 # Per-topic throttle rates in Hz, keyed by the exact topic name subscribed
 # (for example "/env_0/jackal/scan"). A topic absent here keeps the rate of its
 # TopicDefinition; 0 means unthrottled. The former record_frequencies key
@@ -9,6 +16,11 @@ record_rates_hz:
   /tf: 20.0 # default minimum interval per (parent, child) frame pair, tf_frames overrides it per family
 
 # Per-frame minimum /tf interval in milliseconds, matched against the child frame in order.
+# 0 = every stamp.
 tf_frames:
   - ["^body_env_\\d+_agent_\\d+$", 0.0]   # pedestrian root, every window
   - ["_agent_\\d+$", 200.0]               # skeleton bones, 5 Hz
+
+# Child frames parquet and hybrid leave out of the tf table, the pedestrian_* tables hold the pedestrians.
+tables_skip_tf_frames:
+  - "_agent_\\d+$"

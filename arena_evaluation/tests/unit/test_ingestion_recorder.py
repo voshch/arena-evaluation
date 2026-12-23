@@ -96,6 +96,7 @@ def make_node(tmp_path_factory):
                 Parameter("record_data_dir", value=str(root / "episodes")),
                 Parameter("sim", value="gazebo"),
                 Parameter("sim.physics", value="mujoco"),
+                Parameter("record.mode", value="mcap"),
             ]
         )
         nodes.append(node)
@@ -205,7 +206,10 @@ def _build_full_node(argv, **node_kwargs):
 
 @pytest.fixture
 def full_node(tmp_path, fake_share):
-    node = _build_full_node(["pytest", "--dir", str(tmp_path / "episodes")])
+    node = _build_full_node(
+        ["pytest", "--dir", str(tmp_path / "episodes")],
+        parameter_overrides=[Parameter("record.mode", value="mcap")],
+    )
     yield node
     try:
         node.destroy_node()
@@ -389,8 +393,9 @@ def test_clock_backward_jump_clears_the_tf_frame_state(make_node):
 
 def test_register_topic_fallback_to_str_when_no_module(make_node):
     node = make_node()
-    node._register_topic("/mystery", object())
-    assert node._topic_registry["/mystery"].type == str(object())
+    mystery = object()
+    node._register_topic("/mystery", mystery)
+    assert node._topic_registry["/mystery"].type == str(mystery)
 
 
 def test_write_to_bag_at_noop_when_shutting_down(make_node, tmp_path):
@@ -443,6 +448,7 @@ def test_write_to_bag_at_raw_bytes_reach_the_bag_unchanged(
 def _node_fixture(tmp_path, namespace: str | None = None, **parameters):
     overrides = [
         Parameter("record_data_dir", value=str(tmp_path / "episodes")),
+        Parameter("record.mode", value="mcap"),
         *(Parameter(name, value=value) for name, value in parameters.items()),
     ]
     node = DataRecorderNode(namespace=namespace, parameter_overrides=overrides)
@@ -899,7 +905,7 @@ def test_start_episode_recording_opens_writer_and_flushes_buffer(make_node, tmp_
 
     assert "env_0/state/episode" in node.recorded_topics
     assert node._pre_episode_buffer == []
-    assert node._write_success_count == 0
+    assert node._write_success_count == 1
 
     node._close_current_writer()
     assert _mcap_rows(ep_dir / "episode_000.mcap") == [("env_0/state/episode", b"\x01\x02", 12345)]
@@ -1068,7 +1074,12 @@ def test_finalize_closes_writer_once(make_node, tmp_path, capsys):
 
 
 def test_destroy_node_calls_finalize(tmp_path):
-    node = DataRecorderNode(parameter_overrides=[Parameter("record_data_dir", value=str(tmp_path / "episodes"))])
+    node = DataRecorderNode(
+        parameter_overrides=[
+            Parameter("record_data_dir", value=str(tmp_path / "episodes")),
+            Parameter("record.mode", value="mcap"),
+        ]
+    )
     node.destroy_node()
     assert node.is_shutting_down is True
 

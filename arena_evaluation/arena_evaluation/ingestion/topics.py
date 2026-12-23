@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import dataclasses
+from enum import StrEnum
 from typing import TYPE_CHECKING, Final
 
 if TYPE_CHECKING:
@@ -8,6 +9,25 @@ if TYPE_CHECKING:
 
 DEFAULT_THROTTLE_RATE_HZ: Final[float] = 20.0
 SENSOR_THROTTLE_RATE_HZ: Final[float] = 10.0
+
+
+class RecordingMode(StrEnum):
+    """Recording output mode for episode telemetry."""
+
+    PARQUET = "parquet"
+    HYBRID = "hybrid"
+    MCAP = "mcap"
+
+
+def parse_recording_mode(value: str | RecordingMode) -> RecordingMode:
+    """Validate and return a RecordingMode, raising ValueError for unsupported names."""
+    if isinstance(value, RecordingMode):
+        return value
+    try:
+        return RecordingMode(value.strip().lower())
+    except ValueError as error:
+        valid = ", ".join(mode.value for mode in RecordingMode)
+        raise ValueError(f"Unsupported recording mode {value!r}; expected one of: {valid}") from error
 
 
 @dataclasses.dataclass
@@ -132,6 +152,14 @@ def get_topics(namespace: str, parent_namespace: str = "") -> dict[str, TopicDef
     }
 
     return topics
+
+
+def type_name(msg_type: type) -> str:
+    """The `pkg/msg/Name` of a message class."""
+    try:
+        return f"{msg_type.__module__.split('.')[0]}/msg/{msg_type.__name__}"
+    except AttributeError:
+        return str(msg_type)
 
 
 def recorded_topic_definition(row: RecordedTopic, tg_namespace: str, robot_namespace: str = "") -> TopicDefinition | None:

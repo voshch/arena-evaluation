@@ -37,7 +37,7 @@ Runs recorded before the native layout are converted once by `arena evaluation m
 ## Extraction
 
 - `extract_benchmark` discovers the episodes of a benchmark, extracts each one (in worker processes when `workers` is above 1), then writes the dimensions once at the benchmark root.
-- `extract_episode` skips an episode whose MCAP is missing, with a warning. A current `topics/` cache is reused unless `force_extract` is set; otherwise `topics/` is rebuilt from the MCAP and marked complete.
+- `extract_episode` reuses a current `topics/` unless `force_extract` is set, otherwise it rebuilds `topics/` from the MCAP, or from the bag a killed recorder left unclosed, and marks it complete. An episode recorded in `parquet` or `hybrid` mode has no MCAP: its `topics/` is the recording and is read as it is, also with `force_extract`. An episode with neither is skipped with a warning.
 - `extract_run_dir` extracts one `episode_NNN` folder and writes no dimensions.
 
 ## Dimensions

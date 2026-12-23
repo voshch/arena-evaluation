@@ -38,7 +38,10 @@ def make_node(tmp_path_factory):
         root = tmp_path_factory.mktemp("recorder")
         node = DataRecorderNode(
             namespace="env_0",
-            parameter_overrides=[Parameter("record_data_dir", value=str(root / "episodes"))],
+            parameter_overrides=[
+                Parameter("record_data_dir", value=str(root / "episodes")),
+                Parameter("record.mode", value="mcap"),
+            ],
         )
         nodes.append(node)
         node.current_time = current_time
@@ -135,7 +138,10 @@ def _config_node(make_node: Callable[..., DataRecorderNode], tmp_path: pathlib.P
 def env_node(tmp_path: pathlib.Path):
     node = DataRecorderNode(
         namespace="env_0",
-        parameter_overrides=[Parameter("record_data_dir", value=str(tmp_path / "episodes"))],
+        parameter_overrides=[
+            Parameter("record_data_dir", value=str(tmp_path / "episodes")),
+            Parameter("record.mode", value="mcap"),
+        ],
     )
     yield node
     node.destroy_node()

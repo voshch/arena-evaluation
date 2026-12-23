@@ -23,6 +23,8 @@ ROS 2 node that records live simulation runs into structured MCAP files.
 | `metadata.py` | `IngestionMetadata` helper building the `RunMetadata` of an episode |
 | `migrate.py` | `migrate_run`: converts a run recorded before the native layout to the current metadata and tables (see Migration) |
 | `topics.py` | Topic name constants and type-string mapping |
+| `topic_rules.py` | The `record.topics` grammar: parser and matching |
+| `rule_check.py` | Compares the rules of a launch with the topics the metrics read |
 
 ---
 
@@ -65,7 +67,7 @@ episode, so the yaml holds the latest list.
 The same rewrite stores `task_layer`, the name of the task runtime from `EpisodeRecord.task_layer` (empty in recordings made before it, which mean the default runtime and which scenario provenance looks up namespaces in), `modes`, the selection per axis decoded from `EpisodeRecord.modes` (axis to list of mode names), `params`, the effective params of the selected modes under their full names, and `tasks_json`, the task events of `EpisodeRecord.tasks` (a native record from before the field, and every legacy generation, stores NULL). Episode files written before `modes` (with `tm_robots`, `tm_obstacles`, `tm_modules`, `robots_params` and `obstacles_params`) are not read by the recorder; the Migration section maps them once.
 
 A bag directory `episode_XXX/episode_XXX/` that an earlier recorder left unclosed is kept as
-`episode_XXX/episode_XXX_unclosed_N/` and the episode is recorded as usual.
+`episode_XXX/episode_XXX_unclosed_N/` and the episode is recorded as usual, a spool or tables likewise.
 
 ### Output Path Resolution
 
@@ -87,7 +89,7 @@ The `record_data_dir` parameter resolution order:
 |-- worlds/                       world snapshots, one folder per world
 `-- episodes/
     `-- episode_NNN/
-        |-- episode_NNN.mcap      the recording
+        |-- episode_NNN.mcap      the recording, see Recording modes
         |-- episode_NNN.yaml      RunMetadata of the episode
         |-- topics/               one Parquet file per telemetry table
         |   |-- robot_tracks.parquet
@@ -114,6 +116,58 @@ package worlds. The recorder copies no scenario directories: the edge-case prove
 
 When the recorder first sees a robot in the `RobotFleet` state, and again when its fleet params change, it resolves the instance's effective caps from the model and the params (`arena_robots.fleet.instance_caps`) and writes the snapshot to
 `<run_dir>/robots/<robot ns, / as _>/caps_snapshot.yaml`: `format: arena-caps/1`, `model`, `request`, `effective`, `provenance` and `hash`. The snapshot hash is checked against the `caps:hash` the runtime put into the fleet params, a mismatch logs a warning and adds `runtime_hash` to the file. A fleet entry without `caps:hash` is recorded without the check, a model that does not resolve logs a warning and has no snapshot. The controller topics (`body.cmd_vel_topic`, `body.odom_topic`) are subscribed from it, and the processing pipeline reads it back into `RobotParams`, see the [storage README](../storage/README.md).
+
+### Recording modes
+
+`record.mode` and `record.mcap_on_failure` are launch arguments of `arena launch` and `arena evaluation benchmark`, empty meaning the value of `config/data_recorder_config.yaml`. A resumed or shared benchmark run takes both from its manifest.
+
+| `record.mode` | What the episode folder holds |
+|---|---|
+| `mcap` (default) | `episode_NNN.mcap`, every recorded message |
+| `parquet` | `topics/`, the tables processing would extract from the MCAP, written while recording. Laser scans are reduced to `robot_scan_summary` |
+| `hybrid` | `topics/` as in `parquet`, plus the raw messages of the `mcap_topics` of `config/data_recorder_config.yaml` in the bag `sidecar/` |
+
+`record.mcap_on_failure:=true` makes `parquet` and `hybrid` also keep `episode_NNN.mcap` of every episode that did not end in SUCCESS or SKIPPED, an episode cut off without an outcome among them.
+
+```bash
+arena launch sim:=flatsim task.robots:=random record.dir:=data world:=map_empty robot:=jackal \
+    record.mode:=parquet record.mcap_on_failure:=true
+```
+
+`parquet` and `hybrid` spool every message to the bag `episode_NNN.pending/` while the episode runs and delete it once the tables are complete. When they are not (the writer's queue ran full, a message did not fit its table, the alignment failed), the tables are removed and the spool becomes `episode_NNN.mcap`, which processing extracts as in `mcap` mode. `tables_failure` in `episode_NNN.yaml` names the reason, `recording_mode` the mode and `dropped_messages` the messages that could not be written. A topic that no table holds, camera images among them, is kept only in `mcap` mode or as one of the `mcap_topics` of `hybrid`. `unkept_topics` and a warning in `recorder.log` name the ones an episode went without.
+
+A killed recorder leaves its bag behind, `episode_NNN.pending/` or `episode_NNN/` in `mcap` mode. Processing reads it up to the last complete chunk (`chunkSize`, for the spool in `config/mcap_spool_options.yaml`) and warns with the sim time it ends at.
+
+The tables leave out the child frames of `tables_skip_tf_frames`, by default the pedestrians' skeletons, whose tracks are in the `pedestrian_*` tables. `tables_skip_tf_frames: []` keeps them. Tables recorded in an older layout have no raw recording to extract again: processing reads them as they are and warns.
+
+### Choosing topics: `record.topics`
+
+`record.topics` is one launch argument of `arena launch` and `arena evaluation benchmark` that reaches the recorder of every env. It holds rules separated by commas, the last rule that matches a topic decides, and the value is quoted as a whole:
+
+```
+list  := preset | rule ("," rule)*
+rule  := ["^"] [topic] ["[" type "]"]      at least one of topic and type
+```
+
+- `^` excludes, a plain rule includes. A list whose first rule is plain starts from nothing, one whose first rule is `^` starts from the default topics below.
+- `topic` is a glob over the namespaced name: `*` within a segment, `**` across segments. Without any `/` it matches the last segment at any depth, with one it matches the whole name from the root, so most start with `**/`.
+- `type` is a glob over `pkg/Name`, without a `/` over the message name alone.
+- `{a,b}` stands for either, in topics and in types.
+- The presets `all` (the default topics, as an empty value) and `metrics` (those of them processing reads) stand alone.
+
+| Want | `record.topics:=` |
+|---|---|
+| No camera images | `'^[*Image]'` |
+| No point clouds and markers | `'^[PointCloud2],^[visualization_msgs/*]'` |
+| Images of the jackals only | `'^[*Image],**/jackal*/**[*Image]'` |
+| Commands only | `'cmd_*'` |
+| Two topics of the jackals | `'**/jackal*/{scan,odom}'` |
+
+A plain rule also adds topics of the env that are not recorded by default, at 20 Hz unless `record_rates_hz` names them. A topic the rules leave out is not subscribed, `state/episode` and `state/robots` excepted, which the recorder follows without recording them. The skeleton transforms of pedestrians are chosen by their own topic, `**/humans/tf`, although they are recorded under `/tf`.
+
+A launch whose `^` rule excludes a topic the metrics read fails and names it, the list being the reader's own routes (`extraction_reads` in `processing/mcap_reader.py`). A whitelist that leaves such topics out is a warning under `arena launch` and an error in a benchmark. A robot whose topics only show at runtime keeps them, with an error in `recorder.log`. A rule no topic of the first episode matched is a warning in `recorder.log`.
+
+The value is stored as `record_topics` in `episode_NNN.yaml` and under `launch_args` in the run's `manifest.yaml`, which a resumed run and the lanes of a shared run take it from. `mcap_topics` in `config/data_recorder_config.yaml` holds rules of the same form, choosing among the recorded topics. `record.topics` replaces `optional_topics` there, which stays supported and adds declared topics by their key.
 
 ### Recorded Topics
 
@@ -159,7 +213,7 @@ The reader writes them to the `pedestrian_*` tables (interactions, interaction e
 and keeps `arena_peds` (rendered, env frame) and `agent_states` (crowd-engine physics, engine frame) apart as
 `pedestrian_arena_peds` and `pedestrian_agent_states`.
 
-Simulator backends declare further topics on the latched `/{parent_ns}/state/recorded_topics` (`arena_runtime_msgs/RecordedTopics`), the acoustics backend its audio streams and heard-sound events among them. Each row names a topic template (`{tg}` is the task generator node, `{ns}` the robot namespace), a `pkg/msg/Type` string resolved by name, the throttle and default-recording flags, and its subscription QoS (reliable or best effort, transient-local or volatile, a depth where 0 keeps the recorder default of 10, or 100 when latched). Robot-scoped rows are subscribed per robot as robots join, rows published later are picked up when the latched message is republished, and a row whose type does not import is skipped with one warning. Rows with `recorded: false` are recorded only when listed under `optional_topics` in `config/data_recorder_config.yaml`.
+Simulator backends declare further topics on the latched `/{parent_ns}/state/recorded_topics` (`arena_runtime_msgs/RecordedTopics`), the acoustics backend its audio streams and heard-sound events among them. Each row names a topic template (`{tg}` is the task generator node, `{ns}` the robot namespace), a `pkg/msg/Type` string resolved by name, the throttle and default-recording flags, and its subscription QoS (reliable or best effort, transient-local or volatile, a depth where 0 keeps the recorder default of 10, or 100 when latched). Robot-scoped rows are subscribed per robot as robots join, rows published later are picked up when the latched message is republished, and a row whose type does not import is skipped with one warning. Rows with `recorded: false` are recorded only when a `record.topics` rule includes them or `optional_topics` in `config/data_recorder_config.yaml` lists them.
 
 `/tf` is written per transform at its `header.stamp`, one `TFMessage` per stamp, so a flush interval never collapses two stamps into one row. `tf_frames` in `config/data_recorder_config.yaml` is an ordered `[regex, ms]` list matched against the child frame that caps frame families; every other `(frame_id, child_frame_id)` pair is capped at the `/tf` rate of `record_rates_hz` (20 Hz by default). By default skeleton bones go out at 5 Hz. `/tf` and `/{parent_ns}/humans/tf` arrive serialized: [tf_cdr.py](tf_cdr.py) reads each transform's frames and stamp from the CDR bytes and copies the transforms that pass into the written message, so a skeleton stream of every pedestrian costs no deserialization.
 

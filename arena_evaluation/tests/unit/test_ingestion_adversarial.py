@@ -3,6 +3,7 @@ import threading
 import pytest
 import rclpy
 from mcap.reader import make_reader
+from rclpy.parameter import Parameter
 from rosgraph_msgs.msg import Clock
 from arena_runtime_msgs.msg import EpisodeRecord
 
@@ -13,7 +14,7 @@ from arena_evaluation.ingestion.recorder import DataRecorderNode
 def recorder_node(tmp_path):
     if not rclpy.ok():
         rclpy.init()
-    node = DataRecorderNode()
+    node = DataRecorderNode(parameter_overrides=[Parameter("record.mode", value="mcap")])
     node.episodes_root = tmp_path / "episodes"
     node.episodes_root.mkdir(parents=True, exist_ok=True)
     yield node
