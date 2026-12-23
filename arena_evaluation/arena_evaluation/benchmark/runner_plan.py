@@ -41,6 +41,8 @@ from rcl_interfaces.msg import Parameter, ParameterType, ParameterValue
 from rclpy.qos import QoSDurabilityPolicy, QoSProfile, QoSReliabilityPolicy
 
 from ..ingestion.metadata import IngestionMetadata
+from ..ingestion.rule_check import check_rules, robot_models
+from ..ingestion.topic_rules import TopicRuleError
 from ..ingestion.topics import parse_recording_mode
 from ..storage.config_layout import CONFIG_KINDS, bundle_config_file
 from ..storage.planner_names import split_planner_name
@@ -228,11 +230,13 @@ def recorder_args(launch_args: typing.Mapping[str, str]) -> list[str]:
         arguments += ["-p", f"record.mode:={_yaml_str(mode)}"]
     if on_failure := launch_args.get("record.mcap_on_failure"):
         arguments += ["-p", f"record.mcap_on_failure:={on_failure.lower()}"]
+    if rules := launch_args.get("record.topics"):
+        arguments += ["-p", f"record.topics:={_yaml_str(rules)}"]
     return arguments
 
 
-def recording_problems(launch_args: typing.Mapping[str, str]) -> list[str]:
-    """What is wrong with the `record.*` keys of a run."""
+def recording_problems(launch_args: typing.Mapping[str, str], robots: typing.Iterable[str]) -> list[str]:
+    """What is wrong with the `record.*` keys of a run, a topic missing from its metrics included."""
     problems: list[str] = []
     if mode := launch_args.get("record.mode"):
         try:
@@ -241,6 +245,15 @@ def recording_problems(launch_args: typing.Mapping[str, str]) -> list[str]:
             problems.append(f"record.mode: {error}")
     if (on_failure := launch_args.get("record.mcap_on_failure", "")).lower() not in ("", "true", "false"):
         problems.append(f"record.mcap_on_failure: {on_failure!r} is neither true nor false")
+    if rules := launch_args.get("record.topics"):
+        try:
+            checks = [check_rules(rules, robot_models(robot)) for robot in dict.fromkeys(robots)]
+        except TopicRuleError as error:
+            problems.append(f"record.topics: {error}")
+        except RuntimeError as error:
+            problems.append(str(error))
+        else:
+            problems += dict.fromkeys(line for check in checks for line in check.errors + check.missing)
     return problems
 
 

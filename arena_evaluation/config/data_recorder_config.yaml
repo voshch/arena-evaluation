@@ -5,7 +5,7 @@ max_time: 12000 # terminates simulation after x seconds
 record_mode: mcap
 # When true, parquet and hybrid keep the raw recording of every episode that did not end in SUCCESS or SKIPPED.
 mcap_on_failure: false
-# Topic basenames or full topic names written raw to <episode>/sidecar in hybrid mode.
+# Rules as in record.topics, choosing the recorded topics written raw to <episode>/sidecar in hybrid mode.
 mcap_topics: []
 
 # Per-topic throttle rates in Hz, keyed by the exact topic name subscribed

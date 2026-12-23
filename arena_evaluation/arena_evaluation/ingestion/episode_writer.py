@@ -21,7 +21,8 @@ from arena_runtime_msgs.msg import EpisodeRecord
 
 from arena_evaluation.ingestion import tf_cdr
 from arena_evaluation.ingestion.metadata import IngestionMetadata
-from arena_evaluation.ingestion.topics import RecordingMode, parse_recording_mode
+from arena_evaluation.ingestion.topic_rules import TopicRules
+from arena_evaluation.ingestion.topics import RecordingMode, parse_recording_mode, type_name
 from arena_evaluation.processing.mcap_reader import _Ingest, align_to_environment, recorded_base_frames, run_dir_of
 from arena_evaluation.processing.parquet_store import TopicParquetStore
 from arena_evaluation.processing.telemetry.messages import env_id_in, robot_id_of, topic_parts
@@ -50,13 +51,6 @@ class _QueuedMessage:
     type_str: str
     serialized: bytes
     timestamp_ns: int
-
-
-def _topic_matches(topic_name: str, patterns: Collection[str]) -> bool:
-    """Whether a topic name matches an exact entry or basename key in patterns."""
-    stripped = topic_name.strip("/")
-    basename = stripped.rsplit("/", 1)[-1]
-    return stripped in patterns or f"/{stripped}" in patterns or basename in patterns
 
 
 def _is_scan_topic(topic_name: str) -> bool:
@@ -156,7 +150,8 @@ class EpisodeWriter:
     ):
         self.base_dir = base_dir if base_dir is not None else get_package_share_directory("arena_evaluation")
         self.recording_mode: RecordingMode = parse_recording_mode(mode)
-        self.mcap_topics: frozenset[str] = frozenset(item.strip("/") for item in mcap_topics if item.strip("/"))
+        self.sidecar_rules: TopicRules | None = TopicRules.parse(",".join(mcap_topics)) if mcap_topics else None
+        self._sidecar_topics: dict[str, bool] = {}
         self.mcap_on_failure: bool = bool(mcap_on_failure)
         self._flush_rows = flush_rows
         self._queue_size = queue_size
@@ -181,6 +176,8 @@ class EpisodeWriter:
         self._write_drop_count = 0
         self._write_success_count = 0
         self._episode_lock: int | None = None
+        self._untabled_topics: dict[str, str] = {}
+        self._untabled_reported: set[str] = set()
         self.git_workspace: str | None = None
         self._git_pending: list[pathlib.Path] = []
 
@@ -198,7 +195,7 @@ class EpisodeWriter:
     def _uses_primary_mcap(self) -> bool:
         if self.recording_mode is RecordingMode.MCAP:
             return True
-        return self.recording_mode is RecordingMode.HYBRID and bool(self.mcap_topics)
+        return self.recording_mode is RecordingMode.HYBRID and self.sidecar_rules is not None
 
     def _episode_open(self) -> bool:
         """Whether every message of the current episode reaches a raw recording on disk."""
@@ -237,6 +234,7 @@ class EpisodeWriter:
         self.recorded_topics = set()
         self.current_outcome_state = None
         self._parquet_failure = None
+        self._untabled_topics = {}
 
         ep_dir.mkdir(parents=True, exist_ok=True)
         try:
@@ -377,6 +375,7 @@ class EpisodeWriter:
 
         topic = item.topic_name.strip("/")
         if not ingest.accepts(topic, schema):
+            self._untabled_topics.setdefault(topic, item.topic_name)
             return
         env_id = env_id_in(topic)
         if _is_scan_topic(topic) and item.type_str == _LASER_SCAN_TYPE and env_id is not None:
@@ -501,9 +500,19 @@ class EpisodeWriter:
             if self._parquet_failure is not None or wanted:
                 self._publish_bag(spool_dir, ep_dir)
             else:
+                self._report_unkept_topics()
                 shutil.rmtree(spool_dir, ignore_errors=True)
         self._finalize_episode_metadata()
         self._release_episode()
+
+    def _report_unkept_topics(self) -> None:
+        """Mark the topics of the episode that neither its tables nor its sidecar hold."""
+        unkept = sorted(topic for topic, name in self._untabled_topics.items() if not self._uses_primary_mcap() or not self._in_sidecar(name))
+        if self.current_metadata is not None:
+            self.current_metadata.unkept_topics = unkept
+        if new := [topic for topic in unkept if topic not in self._untabled_reported]:
+            self._untabled_reported.update(new)
+            self._log_warn(f"no table holds {', '.join(new)}: their messages are not kept, list them in mcap_topics with record.mode:=hybrid or record with record.mode:=mcap")
 
     def _write_serialized(self, topic_name: str, serialized_msg: bytes, timestamp_ns: int):
         """Dispatch serialized bytes to Parquet queue, primary MCAP, and/or failure spool."""
@@ -535,7 +544,7 @@ class EpisodeWriter:
             except queue.Full:
                 self._fail_tables(f"the queue of {self._queue_size} messages was full")
 
-        write_primary = self.writer is not None and (self.recording_mode is RecordingMode.MCAP or _topic_matches(topic_name, self.mcap_topics))
+        write_primary = self.writer is not None and (self.recording_mode is RecordingMode.MCAP or self._in_sidecar(topic_name))
         write_spool = self._spool_writer is not None
 
         if write_primary or write_spool:
@@ -563,21 +572,23 @@ class EpisodeWriter:
             if self._write_success_count <= 5 or self._write_success_count % 500 == 0:
                 self._log_info(f"Write success count reached {self._write_success_count}")
 
+    def _in_sidecar(self, topic_name: str) -> bool:
+        """Whether the rules of mcap_topics choose a registered topic."""
+        chosen = self._sidecar_topics.get(topic_name)
+        if chosen is None:
+            assert self.sidecar_rules is not None
+            chosen = self._sidecar_topics[topic_name] = self.sidecar_rules.records(topic_name, self._topic_registry[topic_name].type, default=True)
+        return chosen
+
     def _register_topic(self, topic_name: str, msg_type: type):
         """Pre-register a topic so we know its type string and class before the first message."""
         if topic_name in self._topic_registry:
             return
-        try:
-            parts = msg_type.__module__.split(".")
-            type_str = f"{parts[0]}/msg/{msg_type.__name__}"
-        except AttributeError:
-            type_str = str(msg_type)
-
         self._topic_types[topic_name] = msg_type
         self._topic_registry[topic_name] = rosbag2_py.TopicMetadata(
             id=0,
             name=topic_name.strip("/"),
-            type=type_str,
+            type=type_name(msg_type),
             serialization_format="cdr",
         )
 

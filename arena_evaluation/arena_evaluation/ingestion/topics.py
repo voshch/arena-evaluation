@@ -154,6 +154,14 @@ def get_topics(namespace: str, parent_namespace: str = "") -> dict[str, TopicDef
     return topics
 
 
+def type_name(msg_type: type) -> str:
+    """The `pkg/msg/Name` of a message class."""
+    try:
+        return f"{msg_type.__module__.split('.')[0]}/msg/{msg_type.__name__}"
+    except AttributeError:
+        return str(msg_type)
+
+
 def recorded_topic_definition(row: RecordedTopic, tg_namespace: str, robot_namespace: str = "") -> TopicDefinition | None:
     """The TopicDefinition of one recorded-topics row, None when its message type does not import."""
     from rosidl_runtime_py.utilities import get_message

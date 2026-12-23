@@ -425,3 +425,23 @@ def test_a_new_attempt_replaces_an_earlier_one_even_when_extracted_again(tmp_pat
 
     ProcessingPipeline(FolderManager(tmp_path), workers=1).extract_run_dir(ep_dir, force_extract=True)
     assert _process(ep_dir) == pytest.approx([0.7, 0.8])
+
+
+@pytest.mark.parametrize(("mode", "unkept"), [("parquet", True), ("hybrid", False)])
+def test_a_topic_no_table_holds_is_named(tmp_path: Path, mode: str, unkept: bool) -> None:
+    pytest.importorskip("rosbag2_py")
+    from rclpy.serialization import serialize_message
+    from sensor_msgs.msg import Image
+
+    from arena_evaluation.ingestion.episode_writer import EpisodeWriter
+    from arena_evaluation.storage.manifest import MetadataWriter
+
+    image = "/arena/env_0/arena_env_node/jackal/front/image"
+    ep_dir = tmp_path / "run" / "episodes" / EPISODE
+    writer = EpisodeWriter(mode=mode, mcap_topics=("[*Image]",))
+    writer.open_episode(ep_dir, _metadata())
+    _write_speeds(writer, [0.1])
+    writer.write_message(image, Image, serialize_message(Image()), 0)
+    writer.close_episode(outcome_state=2)
+
+    assert MetadataWriter.read(ep_dir / f"{EPISODE}.yaml").unkept_topics == ([image.strip("/")] if unkept else [])

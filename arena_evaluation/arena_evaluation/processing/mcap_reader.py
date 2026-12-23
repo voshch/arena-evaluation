@@ -15,6 +15,7 @@ import polars as pl
 import pyarrow.parquet as pq
 import yaml
 from mcap.reader import NonSeekingReader
+from mcap.records import Schema
 from mcap_ros2.decoder import DecoderFactory
 
 from arena_evaluation.processing import legacy_schemas
@@ -53,7 +54,7 @@ from arena_evaluation.storage.schemas import TopicBundle
 
 if typing.TYPE_CHECKING:
     from arena_runtime_msgs.msg import RobotFleet
-    from mcap.records import Channel, Message, Schema
+    from mcap.records import Channel, Message
     from tf2_msgs.msg import TFMessage
 
 _log = logging.getLogger(__name__)
@@ -370,6 +371,13 @@ _ROUTES: tuple[tuple[Predicate, Handler], ...] = (
     (_topic("/initialpose"), _initial_pose),
     (_is_transform_topic, _transforms),
 )
+
+
+def extraction_reads(topic: str, type_name: str) -> bool:
+    """Whether processing reads a topic of a `pkg/msg/Name` or `pkg/Name` type into its tables."""
+    name = type_name if "/msg/" in type_name else type_name.replace("/", "/msg/")
+    schema = Schema(id=0, name=name, encoding="ros2msg", data=b"")
+    return any(accepts(topic.strip("/"), schema) for accepts, _handle in _ROUTES)
 
 
 class _Ingest:

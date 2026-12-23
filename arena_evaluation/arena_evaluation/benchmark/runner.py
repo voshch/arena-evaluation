@@ -366,7 +366,7 @@ def cli_main(argv: list[str] | None = None) -> int:
         physics = arena_passthrough["sim.physics"] = arena_passthrough.get("sim.physics") or default_physics(simulator)
         steps = runner_plan._all_steps(contest, suite, scale_episodes)
         problems = runner_plan._scripted_problems(contest, steps, arena_passthrough) if args.resume else runner_plan._preflight_contest(contest, steps, arena_passthrough)
-        problems += runner_plan.recording_problems(arena_passthrough)
+        problems += runner_plan.recording_problems(arena_passthrough, (step.robot for step in steps))
         if problems:
             for problem in problems:
                 print(f"benchmark: {problem}", file=sys.stderr)

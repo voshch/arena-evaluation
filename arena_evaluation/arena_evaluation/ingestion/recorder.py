@@ -28,15 +28,20 @@ from rclpy.parameter import Parameter
 from rclpy.qos import QoSDurabilityPolicy, QoSProfile, QoSReliabilityPolicy
 from rclpy.serialization import serialize_message
 from rclpy.service import Service
+from rclpy.subscription import Subscription
 from rosgraph_msgs.msg import Clock
+from rosidl_runtime_py.utilities import get_message
 
+from arena_evaluation.processing.mcap_reader import extraction_reads
 from arena_evaluation.storage.manifest import MetadataWriter
 from arena_evaluation.storage.schemas import caps_snapshot_path
 
 from . import tf_cdr
 from .episode_writer import EpisodeWriter
 from .metadata import IngestionMetadata
-from .topics import DEFAULT_THROTTLE_RATE_HZ, RecordingMode, parse_recording_mode
+from .rule_check import check_rules
+from .topic_rules import TopicRules
+from .topics import DEFAULT_THROTTLE_RATE_HZ, RecordingMode, parse_recording_mode, type_name
 
 if TYPE_CHECKING:
     from arena_evaluation_msgs.srv import RecordEpisode
@@ -169,6 +174,7 @@ def _state_types() -> dict[str, tuple[type, str, bool]]:
 
 
 _GIT_READ_WAIT_S = 10.0
+_FLEET_WAIT_TICKS = 3
 
 _OUTCOME_LABELS = {
     0: "QUEUED",
@@ -191,6 +197,8 @@ _EPISODE_HISTORY_QOS = QoSProfile(
     depth=20,
 )
 _DESERIALIZED_TOPIC_KEYS = frozenset({"episode_record", "robots_fleet", "initialpose"})
+# The recorder itself follows these, recorded or not
+_CONTROL_TOPIC_KEYS = frozenset({"episode_record", "robots_fleet"})
 _ENV_TOPIC_KEYS = frozenset(
     {
         "episode_record",
@@ -288,6 +296,11 @@ _RECORDER_PARAMS = (
         "",
         description="Recording mode override: parquet, hybrid, or mcap (empty = data_recorder_config.yaml).",
     ),
+    Param[str](
+        "record.topics",
+        "",
+        description="Rules choosing the recorded topics, such as '^[*Image],**/scan' (empty = the default topics).",
+    ),
 )
 
 
@@ -358,6 +371,17 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
         self._open_log_file()
 
         self.config = self.read_config()
+        self.topic_rules = TopicRules.parse(str(handles["record.topics"].value or ""))
+        if errors := check_rules(self.topic_rules.text, {}, env_namespace).errors:
+            raise ValueError("; ".join(errors))
+        self._matched_rules: set[str] = set()
+        self._rule_topics: dict[str, set[str]] = {}
+        self._discovered_subs: dict[str, Subscription] = {}
+        self._warned_unmatched = False
+        self._unrecorded: set[str] = set()
+        self._first_seen: dict[str, int] = {}
+        self._settled_topics: set[str] = set()
+        self._discovery_ticks = 0
         self.record_rates_hz = self.config.get("record_rates_hz", {})
         self.tf_frames = [(re.compile(pattern), float(ms)) for pattern, ms in self.config.get("tf_frames", [])]
         mode_override = str(handles["record.mode"].value or "").strip()
@@ -548,8 +572,12 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
         topics_dict = get_topics(namespace="", parent_namespace=env_namespace)
 
         for key, t_def in topics_dict.items():
-            if key not in _ENV_TOPIC_KEYS or not self._records(key, t_def):
+            if key not in _ENV_TOPIC_KEYS:
                 continue
+            if not self._records(key, t_def):
+                if key not in _CONTROL_TOPIC_KEYS:
+                    continue
+                self._unrecorded.add(t_def.name_template)
             msg_type = t_def.msg_type
             if (
                 isinstance(msg_type, type)
@@ -582,6 +610,7 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
             elif key == "robots_fleet":
                 self.get_logger().info(f"Subscribed to RobotFleet on {topic_name}")
 
+        self._robot_topics = tuple(t_def.name_template for key, t_def in get_topics(namespace="").items() if key not in _ENV_TOPIC_KEYS)
         self._state_types = _state_types()
         recorded_topics_qos = QoSProfile(
             reliability=QoSReliabilityPolicy.RELIABLE,
@@ -643,7 +672,7 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
                     self._log_warn(f"Not recording {key}: message type {row.msg_type!r} does not import")
                 continue
             topic_name = t_def.name_template
-            if topic_name in self._topic_registry or not self._records(key, t_def):
+            if self._is_subscribed(topic_name) or not self._records(key, t_def):
                 continue
 
             self._register_topic(topic_name, t_def.msg_type)
@@ -669,19 +698,19 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
         namespace = self.get_namespace().strip("/")
         ns_prefix = f"/{namespace}" if namespace else ""
         env_prefix = ns_prefix.rsplit("/", 1)[0] + "/"
+        self._discovery_ticks += 1
 
         for name, types in self.get_topic_names_and_types():
             if name in self._topic_registry:
                 continue
-            if name.startswith(env_prefix):
-                self._discover_state_topic(name, types)
-            if not name.startswith(ns_prefix):
+            if not name.startswith(env_prefix):
                 continue
+            self._discover_state_topic(name, types)
 
             name_lower = name.lower()
             is_odom = "odom" in name_lower
 
-            if is_odom and "nav_msgs/msg/Odometry" in types:
+            if name.startswith(ns_prefix) and is_odom and "nav_msgs/msg/Odometry" in types and self._records_topic(name, Odometry):
                 self._subscribe_discovered(name, Odometry, rate_hz=_ODOM_THROTTLE_RATE_HZ)
                 if self.robot_model in ("unknown", ""):
                     for part in reversed(name.split("/")):
@@ -690,13 +719,79 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
                             self._record_robot_model_metadata(part, replace=True)
                             break
 
+            if name not in self._topic_registry:
+                self._discover_chosen_topic(name, types[0])
+        self._match_published_rules()
+
+    def _is_subscribed(self, topic_name: str) -> bool:
+        """Whether a topic is subscribed, dropping a subscription discovery made before the topic was declared."""
+        if (discovered := self._discovered_subs.pop(topic_name, None)) is not None:
+            self.subs.remove(discovered)
+            self.destroy_subscription(discovered)
+            self._throttle_gates.pop(topic_name, None)
+            return False
+        return topic_name in self._topic_registry
+
+    def _match_published_rules(self) -> None:
+        for rule, topics in self._rule_topics.items():
+            if rule not in self._matched_rules and any(self.count_publishers(topic) for topic in topics):
+                self._matched_rules.add(rule)
+
+    def _note_rules(self, topic_name: str, type_str: str) -> None:
+        for rule in self.topic_rules.matching(topic_name, type_str):
+            self._rule_topics.setdefault(rule.text, set()).add(topic_name)
+
+    def _discover_chosen_topic(self, topic_name: str, type_str: str) -> None:
+        """Subscribe a topic outside the defaults that a rule includes, a robot's own topics after its fleet entry had time to arrive."""
+        if topic_name in self._settled_topics:
+            return
+        rule = self.topic_rules.deciding(topic_name, type_str)
+        self._note_rules(topic_name, type_str)
+        if rule is None or not rule.includes or any(sub.topic_name == topic_name for sub in self.subs):
+            self._settled_topics.add(topic_name)
+            return
+        age = self._discovery_ticks - self._first_seen.setdefault(topic_name, self._discovery_ticks)
+        publishers = self.get_publishers_info_by_topic(topic_name)
+        if not publishers or (topic_name.endswith(self._robot_topics) and age < _FLEET_WAIT_TICKS):
+            return
+        self._settled_topics.add(topic_name)
+        try:
+            msg_type = get_message(type_str)
+        except (ImportError, AttributeError, ValueError):
+            self._log_warn(f"Not recording {topic_name}: message type {type_str!r} does not import")
+            return
+        if all(publisher.qos_profile.durability == QoSDurabilityPolicy.TRANSIENT_LOCAL for publisher in publishers):
+            reliable = all(publisher.qos_profile.reliability == QoSReliabilityPolicy.RELIABLE for publisher in publishers)
+            qos = QoSProfile(
+                reliability=QoSReliabilityPolicy.RELIABLE if reliable else QoSReliabilityPolicy.BEST_EFFORT,
+                durability=QoSDurabilityPolicy.TRANSIENT_LOCAL,
+                depth=self.latched_qos.depth,
+            )
+            self.latched_topic_names.add(topic_name.strip("/"))
+            self._register_topic(topic_name, msg_type)
+            self.subs.append(self.create_subscription(msg_type, topic_name, self._create_unthrottled_callback(topic_name), qos, raw=True))
+        else:
+            self._subscribe_discovered(topic_name, msg_type, rate_hz=DEFAULT_THROTTLE_RATE_HZ)
+        self._discovered_subs[topic_name] = self.subs[-1]
+        self._log_info(f"Recording {topic_name} [{type_str}] for rule {rule.text!r}")
+
+    def _warn_unmatched_rules(self) -> None:
+        """Name the rules no topic of the first episode matched."""
+        if self._warned_unmatched:
+            return
+        self._warned_unmatched = True
+        self._match_published_rules()
+        for rule in self.topic_rules.rules:
+            if rule.text not in self._matched_rules:
+                self._log_warn(f"record.topics: rule {rule.text!r} matched no topic of the first episode")
+
     def _discover_state_topic(self, topic_name: str, types: list[str]) -> None:
-        for type_name in types:
-            entry = self._state_types.get(type_name)
+        for type_str in types:
+            entry = self._state_types.get(type_str)
             if entry is None:
                 continue
             msg_type, basename, latched = entry
-            if topic_name.rsplit("/", 1)[-1] != basename:
+            if topic_name.rsplit("/", 1)[-1] != basename or not self._records_topic(topic_name, msg_type):
                 continue
             self._register_topic(topic_name, msg_type)
             if latched:
@@ -717,7 +812,7 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
                     raw=True,
                 )
             self.subs.append(sub)
-            self._log_info(f"Discovered state topic: {topic_name} [{type_name}]{' latched' if latched else ''}")
+            self._log_info(f"Discovered state topic: {topic_name} [{type_str}]{' latched' if latched else ''}")
             return
 
     def _subscribe_discovered(self, topic_name: str, msg_type: type, *, rate_hz: float) -> None:
@@ -788,6 +883,7 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
             except Exception as e:
                 self._log_error(f"Failed to write outcome metadata: {e}")
         self._close_current_writer()
+        self._warn_unmatched_rules()
         self._pre_episode_buffer.clear()
         return recorded
 
@@ -826,6 +922,7 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
         self._ingest_record(msg)
         if outcome_state in _TERMINAL_OUTCOMES and not self._runner_driven and int(msg.episode_id) == self.current_sim_episode_id:
             self._close_current_writer()
+            self._warn_unmatched_rules()
 
     def episode_record_history_callback(self, msg: EpisodeRecord):
         """Keep every record of the env's latched history, writing those of the episode being recorded."""
@@ -863,6 +960,8 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
     def initialpose_callback(self, msg: PoseWithCovarianceStamped) -> None:
         """Record the env-level initial pose under the robot its header frame names, else env-scoped."""
         topic = initialpose_topic(msg.header.frame_id, self.env_ns_root)
+        if topic not in self._topic_registry and not self._records_topic(topic, PoseWithCovarianceStamped):
+            return
         self._register_topic(topic, PoseWithCovarianceStamped)
         if self.current_time is None:
             if self._pre_clock_buffer is not None:
@@ -871,8 +970,20 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
         self._write_to_bag_at(topic, msg, self.current_time)
 
     def _records(self, key: str, t_def: TopicDefinition) -> bool:
-        """Default topics always, the others only when listed under optional_topics in data_recorder_config.yaml."""
-        return t_def.recorded or key in self.config.get("optional_topics", [])
+        """Whether a declared topic is recorded, those off by default when listed under optional_topics or chosen by a rule."""
+        return self._records_topic(t_def.name_template, t_def.msg_type, default=t_def.recorded or key in self.config.get("optional_topics", []))
+
+    def _records_topic(self, topic_name: str, msg_type: type, *, default: bool = True) -> bool:
+        """Whether the rules record a topic, one the metrics read being recorded in spite of a rule that excludes it."""
+        type_str = type_name(msg_type)
+        self._note_rules(topic_name, type_str)
+        if self.topic_rules.records(topic_name, type_str, default=default):
+            return True
+        rule = self.topic_rules.deciding(topic_name, type_str)
+        if not default or rule is None or not extraction_reads(topic_name, type_str):
+            return False
+        self._log_error(f"record.topics: rule {rule.text!r} excludes {topic_name}, which the metrics read, so it is recorded all the same")
+        return True
 
     def robots_fleet_callback(self, msg: RobotFleet):
         env_namespace = self.get_namespace().strip("/")
@@ -892,6 +1003,7 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
             if robot_ns not in self.known_robots:
                 self._subscribe_new_robot(robot_ns, robot.model, env_namespace)
         if self._start_service is None:
+            self.discover_topics()
             self._serve_start_episode()
 
     def _serve_start_episode(self) -> None:
@@ -921,6 +1033,8 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
             if isinstance(msg_type, type) and msg_type.__name__ == "CollisionEvents" and not msg_type.__module__.startswith(("arena_", "task_generator_")):
                 continue
             topic_name = t_def.name_template
+            if self._is_subscribed(topic_name):
+                continue
             self._register_topic(topic_name, msg_type)
             if t_def.qos_transient_local:
                 self.latched_topic_names.add(topic_name.strip("/"))
@@ -936,7 +1050,7 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
             (cmd_vel_topic, TwistStamped, 0.0),
         ):
             topic = f"{ns_prefix}/{rel}"
-            if rel and ("/" in rel or msg_type is Odometry) and topic not in self._topic_registry:
+            if rel and ("/" in rel or msg_type is Odometry) and not self._is_subscribed(topic) and self._records_topic(topic, msg_type):
                 self._register_topic(topic, msg_type)
                 self.subs.append(
                     self.create_subscription(
@@ -1101,7 +1215,7 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
             print(full_msg, flush=True)
 
     def _write_to_bag_at(self, topic_name: str, msg: object, timestamp_ns: int):
-        if self.is_shutting_down:
+        if self.is_shutting_down or topic_name in self._unrecorded:
             return
 
         if isinstance(msg, (bytes, bytearray)):
@@ -1145,6 +1259,7 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
             workspace_dir=self._metadata_workspace,
             git=IngestionMetadata.known_git_state(self._metadata_workspace) or (None, None),
         )
+        metadata.record_topics = self.topic_rules.text or None
         try:
             MetadataWriter.write(metadata, self.current_metadata_path)
             self.current_metadata = metadata
@@ -1270,6 +1385,8 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
         self._log_info("Finalizing recording - closing last episode writer...")
 
         self._close_current_writer()
+        if self.episodes_recorded:
+            self._warn_unmatched_rules()
         if self._git_pending:
             self._git_reader.join(timeout=_GIT_READ_WAIT_S)
             self._fill_pending_git_state()
