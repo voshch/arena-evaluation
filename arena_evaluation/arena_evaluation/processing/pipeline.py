@@ -24,7 +24,7 @@ if typing.TYPE_CHECKING:
 
 from arena_evaluation.processing.dimension_rows import episode_dimensions
 from arena_evaluation.processing.env_siblings import env_outliers
-from arena_evaluation.processing.mcap_reader import MCAPReader, load_bundles
+from arena_evaluation.processing.mcap_reader import MCAPReader, load_bundles, recorded_base_frames
 from arena_evaluation.processing.metrics.common.alignment import (
     TRACK_ALIGN_TOLERANCE_NS,
     asof_join,
@@ -1087,7 +1087,7 @@ class ProcessingPipeline:
                 ),
                 "integrity": integrity,
                 "pose_source": pose_source.kind,
-                "pose_frame": pose_frame(bundle.tf, window),
+                "pose_frame": pose_frame(bundle.tf, window, robot_name, recorded_base_frames(pathlib.Path(ep.episode_dir).parent.parent)),
                 "pose_samples": pose_source.samples,
                 "status": _STATUS_EVALUATED,
                 "status_reason": None,

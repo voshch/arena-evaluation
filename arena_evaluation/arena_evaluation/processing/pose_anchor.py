@@ -8,6 +8,9 @@ import typing
 import numpy as np
 import polars as pl
 
+from arena_evaluation.processing.telemetry.messages import env_id_in, robot_id_of, topic_parts
+from arena_evaluation.processing.telemetry.tracks import is_ground_truth
+
 if typing.TYPE_CHECKING:
     from arena_evaluation.storage.schemas import TopicBundle
 
@@ -42,12 +45,16 @@ def resolve_pose_source(bundle: TopicBundle, window: tuple[int | None, int | Non
 def pose_frame(
     transforms: pl.DataFrame | pl.LazyFrame | None,
     window: tuple[int | None, int | None],
+    robot_id: str,
+    base_frames: frozenset[str],
 ) -> str | None:
-    """The TF parent the robot pose came from: the most frequent parent_frame inside the episode window."""
+    """The TF parent the robot pose came from: the most frequent parent_frame of the robot's ground-truth transforms inside the episode window."""
     frame = _windowed(transforms, window)
     if frame is None:
         return None
-    parents = frame.get_column("parent_frame").drop_nulls()
+    pairs = frame.select("parent_frame", "child_frame").drop_nulls().unique()
+    ground_truth = pairs.filter(pl.Series([(env_id := env_id_in(child)) is not None and is_ground_truth(parent, child, base_frames) and robot_id_of(topic_parts(child), env_id) == robot_id for parent, child in pairs.iter_rows()], dtype=pl.Boolean))
+    parents = frame.join(ground_truth, on=["parent_frame", "child_frame"]).get_column("parent_frame")
     return None if parents.len() == 0 else str(parents.mode().sort()[0])
 
 
