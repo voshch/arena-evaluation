@@ -65,8 +65,8 @@ def test_an_unjudged_reason_beside_another_reason_keeps_both_defects() -> None:
     assert reason == f"{invalid_episode('incomplete_recording')};{invalid_episode('unjudged_ticks')}"
 
 
-def test_ticks_without_planner_inputs_keep_the_episode_rankable() -> None:
-    integrity = ("robot 'jackal': planner ticks without inputs: laser_scan 1, pedestrians 19",)
+def test_ticks_without_planner_inputs_and_unconfirmed_channels_keep_the_episode_rankable() -> None:
+    integrity = ("robot 'jackal': planner ticks without inputs: laser_scan 1, pedestrians 19", "lockstep channel unconfirmed: engine")
     assert episode_validity(robot_tracks=_tracks([0.0, 0.1]), outcome_state=RANKABLE_OUTCOME, integrity=integrity) == (True, None)
 
 

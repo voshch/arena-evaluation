@@ -184,7 +184,8 @@ not cover: it ranks the episode out as `unjudged_ticks` only above `UNJUDGED_TOT
 in total or `UNJUDGED_GAP_LIMIT_S` (0.5 s) in one gap ([validity.py](../processing/validity.py)),
 below both the episode stays rankable and keeps the reason, and except for the reason
 `robot '<name>': planner ticks without inputs: <input> <ticks>, ...`, the ticks a DRL planner ran
-without a sample it was owed, which keeps the episode rankable. The triage analysis counts the
+without a sample it was owed, and `lockstep channel unconfirmed: <channel>`, a hard lockstep
+channel whose registration went unanswered, which keep the episode rankable. The triage analysis counts the
 episodes left out per reason.
 A `progress.csv` written under an older header is rewritten under the current columns when a
 runner opens it. The `modes` column holds the selection as a JSON mapping of axis to mode names and
