@@ -17,6 +17,8 @@ import yaml
 from arena_runtime.env.task_layer import decode_modes
 from rclpy.parameter import Parameter
 
+from arena_evaluation.storage.attempts import STATE_FILENAME
+
 from .lockstep import LockstepSummary
 from .step import StepErrorKind, StepResult
 
@@ -72,6 +74,7 @@ def find_most_recent_resumable(data_root: pathlib.Path) -> str | None:
 
 
 def capture_git_sha(workspace: pathlib.Path) -> tuple[str | None, bool]:
+    """HEAD of the workspace and whether its tree is dirty, taking no lock, dirty when the status does not answer in time."""
     try:
         sha = subprocess.run(
             ["git", "-C", str(workspace), "rev-parse", "HEAD"],
@@ -79,17 +82,20 @@ def capture_git_sha(workspace: pathlib.Path) -> tuple[str | None, bool]:
             text=True,
             timeout=5,
         )
-        if sha.returncode != 0:
-            return None, False
+    except (OSError, subprocess.SubprocessError, RuntimeError, ValueError):
+        return None, False
+    if sha.returncode != 0:
+        return None, False
+    try:
         dirty_out = subprocess.run(
-            ["git", "-C", str(workspace), "status", "--porcelain"],
+            ["git", "--no-optional-locks", "-C", str(workspace), "status", "--porcelain"],
             capture_output=True,
             text=True,
             timeout=5,
         )
-        return sha.stdout.strip(), bool(dirty_out.stdout.strip())
     except (OSError, subprocess.SubprocessError, RuntimeError, ValueError):
-        return None, False
+        return sha.stdout.strip(), True
+    return sha.stdout.strip(), dirty_out.returncode != 0 or bool(dirty_out.stdout.strip())
 
 
 @dataclasses.dataclass
@@ -188,7 +194,7 @@ def _union_steps(path: pathlib.Path) -> dict[str, StepResult]:
 
 
 class StateFile:
-    _STATE_FILENAME = ".benchmark_state.json"
+    _STATE_FILENAME = STATE_FILENAME
 
     def __init__(self, path: pathlib.Path, steps: dict[str, StepResult], lane: str | None = None) -> None:
         self.path = path

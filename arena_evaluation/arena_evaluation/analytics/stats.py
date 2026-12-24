@@ -9,6 +9,7 @@ from typing import Final, TypedDict, overload
 
 import numpy as np
 import polars as pl
+import scipy.stats
 
 from arena_evaluation.analytics.catalog import _to_lazy
 from arena_evaluation.storage.registry import NullReason
@@ -221,23 +222,14 @@ class _ClusterBootstrap:
     n_boot: int
     rng: np.random.Generator
 
-    def interval(self, ci_level: float) -> tuple[int, int, float, float, float, float, float, float]:
-        """Point estimate, SE, percentile CI, and basic CI for this cluster partition."""
+    def interval(self, ci_level: float) -> tuple[int, int, float, float | None, float | None, float | None, float | None, float | None]:
+        """Estimate, cluster-robust SE, its t interval on n_clusters - 1 df and the basic bootstrap CI."""
         n_clusters = len(self.sums)
         n_obs = int(np.sum(self.counts))
         total_count = float(np.sum(self.counts))
         estimate = float(np.sum(self.sums) / total_count) if total_count > 0.0 else float("nan")
         if n_clusters == 1:
-            return (
-                n_obs,
-                n_clusters,
-                estimate,
-                0.0,
-                estimate,
-                estimate,
-                estimate,
-                estimate,
-            )
+            return n_obs, n_clusters, estimate, None, None, None, None, None
 
         alpha = 1.0 - ci_level
         boot_means = cluster_bootstrap_means(self.sums, self.counts, n_boot=self.n_boot, rng=self.rng)
@@ -245,8 +237,10 @@ class _ClusterBootstrap:
         if finite_means.size == 0:
             nan = float("nan")
             return n_obs, n_clusters, estimate, nan, nan, nan, nan, nan
-        std_err = float(np.std(finite_means, ddof=1)) if finite_means.size > 1 else 0.0
-        ci_low, ci_high = contain_estimate(
+        residuals = self.sums - estimate * self.counts
+        std_err = float(np.sqrt(n_clusters / (n_clusters - 1) * np.sum(residuals**2)) / total_count)
+        half_width = float(scipy.stats.t.ppf(1.0 - alpha / 2.0, n_clusters - 1)) * std_err
+        percentile_low, percentile_high = contain_estimate(
             float(np.quantile(finite_means, alpha / 2.0)),
             float(np.quantile(finite_means, 1.0 - alpha / 2.0)),
             estimate,
@@ -256,10 +250,10 @@ class _ClusterBootstrap:
             n_clusters,
             estimate,
             std_err,
-            ci_low,
-            ci_high,
-            float(2.0 * estimate - ci_high),
-            float(2.0 * estimate - ci_low),
+            estimate - half_width,
+            estimate + half_width,
+            float(2.0 * estimate - percentile_high),
+            float(2.0 * estimate - percentile_low),
         )
 
     def p_value(self, observed: float) -> float:

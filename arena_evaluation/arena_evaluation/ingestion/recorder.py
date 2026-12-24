@@ -6,14 +6,15 @@ import os
 import pathlib
 import re
 import signal
+import struct
 import sys
 import threading
+import time
 from collections.abc import Callable, Mapping
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Final, TypedDict, Unpack
 
 import rclpy
-import rosbag2_py
 import yaml
 from ament_index_python.packages import get_package_share_directory
 from arena_rclpy_mixins.params import Param, Range, declare
@@ -28,15 +29,20 @@ from rclpy.parameter import Parameter
 from rclpy.qos import QoSDurabilityPolicy, QoSProfile, QoSReliabilityPolicy
 from rclpy.serialization import serialize_message
 from rclpy.service import Service
+from rclpy.subscription import Subscription
 from rosgraph_msgs.msg import Clock
+from rosidl_runtime_py.utilities import get_message
 
+from arena_evaluation.processing.mcap_reader import extraction_reads
 from arena_evaluation.storage.manifest import MetadataWriter
 from arena_evaluation.storage.schemas import caps_snapshot_path
 
 from . import tf_cdr
 from .episode_writer import EpisodeWriter
 from .metadata import IngestionMetadata
-from .topics import DEFAULT_THROTTLE_RATE_HZ
+from .rule_check import check_rules
+from .topic_rules import TopicRules
+from .topics import DEFAULT_THROTTLE_RATE_HZ, RecordingMode, parse_recording_mode, type_name
 
 if TYPE_CHECKING:
     from arena_evaluation_msgs.srv import RecordEpisode
@@ -55,7 +61,7 @@ _CONTROLLER_ODOM_PHYSICS: Final[frozenset[str]] = frozenset({"gazebo"})
 
 
 def min_interval_ns(rate_hz: float) -> int:
-    """The smallest gap between two samples of a rate_hz stream in whole nanoseconds, 0 when unthrottled."""
+    """The interval of a rate_hz stream in whole nanoseconds, 0 when unthrottled."""
     if rate_hz <= 0.0:
         return 0
     return math.ceil(_NS_PER_SECOND / rate_hz)
@@ -111,20 +117,33 @@ def _stamp_ns(stamp: Time) -> int:
     return int(stamp.sec) * _NS_PER_SECOND + int(stamp.nanosec)
 
 
+def leads_with_header(msg_type: type) -> bool:
+    """Whether a message type's first field is a std_msgs/Header."""
+    fields = msg_type.get_fields_and_field_types()
+    return next(iter(fields), None) == "header" and fields["header"] == "std_msgs/Header"
+
+
+def header_stamp_ns(raw: bytes | bytearray) -> int:
+    """The header stamp of a CDR message that leads with a std_msgs/Header, 0 when unstamped."""
+    sec, nanosec = struct.unpack_from("<iI" if raw[1] & 1 else ">iI", raw, 4)
+    return sec * _NS_PER_SECOND + nanosec
+
+
 @dataclasses.dataclass(slots=True)
 class RateGate:
-    """Accept a nanosecond timestamp stream at most once per interval, both boundaries included."""
+    """Pass a nanosecond timestamp stream at one sample per interval on average."""
 
     interval_ns: int
-    last_ns: int | None = None
+    due_ns: int | None = None
 
     def accept(self, t_ns: int) -> bool:
-        """Whether the sample at t_ns passes, opening the next interval from its own stamp."""
-        if self.interval_ns <= 0:
+        """Whether the sample at t_ns passes, moving the due time one interval on."""
+        if self.due_ns is None:
+            self.due_ns = t_ns + self.interval_ns
             return True
-        if self.last_ns is not None and t_ns - self.last_ns < self.interval_ns:
+        if t_ns < self.due_ns:
             return False
-        self.last_ns = t_ns
+        self.due_ns = max(self.due_ns + self.interval_ns, t_ns + min(self.interval_ns, 1))
         return True
 
 
@@ -155,6 +174,10 @@ def _state_types() -> dict[str, tuple[type, str, bool]]:
     return types
 
 
+_GIT_READ_WAIT_S = 10.0
+_EPISODE_END_WAIT_S = 3.0
+_FLEET_WAIT_TICKS = 3
+
 _OUTCOME_LABELS = {
     0: "QUEUED",
     1: "RUNNING",
@@ -176,6 +199,8 @@ _EPISODE_HISTORY_QOS = QoSProfile(
     depth=20,
 )
 _DESERIALIZED_TOPIC_KEYS = frozenset({"episode_record", "robots_fleet", "initialpose"})
+# The recorder itself follows these, recorded or not
+_CONTROL_TOPIC_KEYS = frozenset({"episode_record", "robots_fleet"})
 _ENV_TOPIC_KEYS = frozenset(
     {
         "episode_record",
@@ -208,8 +233,12 @@ class _NodeKwargs(TypedDict, total=False):
 
 
 class _RecorderConfig(TypedDict, total=False):
+    record_mode: RecordingMode
+    mcap_on_failure: bool
+    mcap_topics: list[str]
     record_rates_hz: dict[str, float]
     tf_frames: list[tuple[str, float]]
+    tables_skip_tf_frames: list[str]
     optional_topics: list[str]
 
 
@@ -264,6 +293,16 @@ _RECORDER_PARAMS = (
         "",
         description="Run id chosen for an automatic run directory (empty = generated at start).",
     ),
+    Param[str](
+        "record.mode",
+        "",
+        description="Recording mode override: parquet, hybrid, or mcap (empty = data_recorder_config.yaml).",
+    ),
+    Param[str](
+        "record.topics",
+        "",
+        description="Rules choosing the recorded topics, such as '^[*Image],**/scan' (empty = the default topics).",
+    ),
 )
 
 
@@ -309,6 +348,8 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
         self.reference_type = ref_type if ref_type else None
         self._episode_id_offset = int(handles["episode_id_offset"].value or 0)
         self.workspace_dir = str(handles["workspace_dir"].value or "")
+        self._git_reader = threading.Thread(target=IngestionMetadata.git_state, args=(self._metadata_workspace,), daemon=True)
+        self._git_reader.start()
         self.world_lighting = str(handles["world.lighting"].value)
         self.kg_derive = str(handles["kg.derive"].value)
         self._snapshot_worlds: set[str] = set()
@@ -332,8 +373,38 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
         self._open_log_file()
 
         self.config = self.read_config()
+        self.topic_rules = TopicRules.parse(str(handles["record.topics"].value or ""))
+        if errors := check_rules(self.topic_rules.text, {}, env_namespace).errors:
+            raise ValueError("; ".join(errors))
+        self._matched_rules: set[str] = set()
+        self._rule_topics: dict[str, set[str]] = {}
+        self._discovered_subs: dict[str, Subscription] = {}
+        self._warned_unmatched = False
+        self._unrecorded: set[str] = set()
+        self._first_seen: dict[str, int] = {}
+        self._settled_topics: set[str] = set()
+        self._discovery_ticks = 0
         self.record_rates_hz = self.config.get("record_rates_hz", {})
         self.tf_frames = [(re.compile(pattern), float(ms)) for pattern, ms in self.config.get("tf_frames", [])]
+        mode_override = str(handles["record.mode"].value or "").strip()
+        resolved_mode = parse_recording_mode(mode_override) if mode_override else self.config.get("record_mode", RecordingMode.MCAP)
+        mcap_on_failure_handle = declare(
+            self,
+            Param[bool](
+                "record.mcap_on_failure",
+                bool(self.config.get("mcap_on_failure", False)),
+                description="Keep the raw recording of episodes that did not end in SUCCESS or SKIPPED, in parquet and hybrid mode.",
+            ),
+        )
+        EpisodeWriter.__init__(
+            self,
+            self.base_dir,
+            mode=resolved_mode,
+            mcap_topics=self.config.get("mcap_topics", ()),
+            mcap_on_failure=bool(mcap_on_failure_handle.value),
+            tables_skip_tf_frames=self.config.get("tables_skip_tf_frames", ()),
+        )
+        self.git_workspace = self._metadata_workspace
 
         self._log_info(f"Recorder ready. Episodes root: {self.episodes_root}")
         self._log_info(f"planner={self.planner!r} stage={self.stage!r} map={self.map_name!r} benchmark_id={self.benchmark_id!r}")
@@ -342,18 +413,10 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
         self._pre_clock_buffer = []
         self._clock_received_count = 0
         self._throttle_gates: dict[str, RateGate] = {}
-        self.writer_lock = threading.Lock()
         # guards the tf frame-family state against the start_episode service callback group
         self._tf_lock = threading.Lock()
-        self._tf_last_written: dict[tuple[bytes, bytes], int] = {}
+        self._tf_gates: dict[tuple[bytes, bytes], RateGate] = {}
         self._tf_intervals_ns: dict[bytes, int] = {}
-        self.writer: rosbag2_py.SequentialWriter | None = None
-        self.topics_metadata: dict[str, rosbag2_py.TopicMetadata] = {}
-        self._topic_registry: dict[str, rosbag2_py.TopicMetadata] = {}
-        self._write_drop_count = 0
-        self._write_success_count = 0
-        self._pre_episode_buffer = []
-        self.latched_topic_names = set()
 
         self.qos = QoSProfile(
             reliability=QoSReliabilityPolicy.BEST_EFFORT,
@@ -374,10 +437,10 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
         self.is_shutting_down = False
         self.episodes_recorded = 0
         self._seen_episodes = set()
+        self._opened_episodes: set[int] = set()
         self._runner_driven = False
         self._record_history: dict[int, dict[int, EpisodeRecord]] = {}
         self._written_records: set[tuple[int, int]] = set()
-        self.recorded_topics: set[str] = set()
         self._recorded_rows: dict[str, RecordedTopic] = {}
         self._unresolved_types: set[str] = set()
 
@@ -477,7 +540,7 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
         self._close_current_writer()
 
         with self._tf_lock:
-            self._tf_last_written = {}
+            self._tf_gates = {}
         self._throttle_gates.clear()
 
         ep_name = f"episode_{global_episode_id:03d}"
@@ -492,7 +555,13 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
 
         self._write_episode_metadata(global_episode_id)
 
+        self._open_episode_writer(episode_id)
+
+    def _open_episode_writer(self, episode_id: int) -> None:
+        """Open the writer of the current episode directory and note the episode as recorded once it is open."""
         self._open_writer()
+        if self._episode_open():
+            self._opened_episodes.add(episode_id)
 
     def _setup_subscriptions(self):
         env_namespace = self.get_namespace().strip("/")
@@ -505,8 +574,12 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
         topics_dict = get_topics(namespace="", parent_namespace=env_namespace)
 
         for key, t_def in topics_dict.items():
-            if key not in _ENV_TOPIC_KEYS or not self._records(key, t_def):
+            if key not in _ENV_TOPIC_KEYS:
                 continue
+            if not self._records(key, t_def):
+                if key not in _CONTROL_TOPIC_KEYS:
+                    continue
+                self._unrecorded.add(t_def.name_template)
             msg_type = t_def.msg_type
             if (
                 isinstance(msg_type, type)
@@ -539,6 +612,7 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
             elif key == "robots_fleet":
                 self.get_logger().info(f"Subscribed to RobotFleet on {topic_name}")
 
+        self._robot_topics = tuple(t_def.name_template for key, t_def in get_topics(namespace="").items() if key not in _ENV_TOPIC_KEYS)
         self._state_types = _state_types()
         recorded_topics_qos = QoSProfile(
             reliability=QoSReliabilityPolicy.RELIABLE,
@@ -575,7 +649,7 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
         if key in ("tf", "tf_humans"):
             return self.tf_qos, self._tf_callback
         topic_name = t_def.name_template
-        callback = self._create_throttled_callback(topic_name, rate_hz=t_def.throttle_rate_hz) if t_def.throttled else self._create_unthrottled_callback(topic_name)
+        callback = self._create_throttled_callback(topic_name, t_def.msg_type, rate_hz=t_def.throttle_rate_hz) if t_def.throttled else self._create_unthrottled_callback(topic_name)
         return qos_profile, callback
 
     def recorded_topics_callback(self, msg: RecordedTopics):
@@ -600,7 +674,7 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
                     self._log_warn(f"Not recording {key}: message type {row.msg_type!r} does not import")
                 continue
             topic_name = t_def.name_template
-            if topic_name in self._topic_registry or not self._records(key, t_def):
+            if self._is_subscribed(topic_name) or not self._records(key, t_def):
                 continue
 
             self._register_topic(topic_name, t_def.msg_type)
@@ -615,7 +689,7 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
                 self.latched_topic_names.add(topic_name.strip("/"))
 
             if t_def.throttled:
-                callback = self._create_throttled_callback(topic_name, rate_hz=t_def.throttle_rate_hz)
+                callback = self._create_throttled_callback(topic_name, t_def.msg_type, rate_hz=t_def.throttle_rate_hz)
             else:
                 callback = self._create_unthrottled_callback(topic_name)
 
@@ -626,19 +700,19 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
         namespace = self.get_namespace().strip("/")
         ns_prefix = f"/{namespace}" if namespace else ""
         env_prefix = ns_prefix.rsplit("/", 1)[0] + "/"
+        self._discovery_ticks += 1
 
         for name, types in self.get_topic_names_and_types():
             if name in self._topic_registry:
                 continue
-            if name.startswith(env_prefix):
-                self._discover_state_topic(name, types)
-            if not name.startswith(ns_prefix):
+            if not name.startswith(env_prefix):
                 continue
+            self._discover_state_topic(name, types)
 
             name_lower = name.lower()
             is_odom = "odom" in name_lower
 
-            if is_odom and "nav_msgs/msg/Odometry" in types:
+            if name.startswith(ns_prefix) and is_odom and "nav_msgs/msg/Odometry" in types and self._records_topic(name, Odometry):
                 self._subscribe_discovered(name, Odometry, rate_hz=_ODOM_THROTTLE_RATE_HZ)
                 if self.robot_model in ("unknown", ""):
                     for part in reversed(name.split("/")):
@@ -647,13 +721,79 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
                             self._record_robot_model_metadata(part, replace=True)
                             break
 
+            if name not in self._topic_registry:
+                self._discover_chosen_topic(name, types[0])
+        self._match_published_rules()
+
+    def _is_subscribed(self, topic_name: str) -> bool:
+        """Whether a topic is subscribed, dropping a subscription discovery made before the topic was declared."""
+        if (discovered := self._discovered_subs.pop(topic_name, None)) is not None:
+            self.subs.remove(discovered)
+            self.destroy_subscription(discovered)
+            self._throttle_gates.pop(topic_name, None)
+            return False
+        return topic_name in self._topic_registry
+
+    def _match_published_rules(self) -> None:
+        for rule, topics in self._rule_topics.items():
+            if rule not in self._matched_rules and any(self.count_publishers(topic) for topic in topics):
+                self._matched_rules.add(rule)
+
+    def _note_rules(self, topic_name: str, type_str: str) -> None:
+        for rule in self.topic_rules.matching(topic_name, type_str):
+            self._rule_topics.setdefault(rule.text, set()).add(topic_name)
+
+    def _discover_chosen_topic(self, topic_name: str, type_str: str) -> None:
+        """Subscribe a topic outside the defaults that a rule includes, a robot's own topics after its fleet entry had time to arrive."""
+        if topic_name in self._settled_topics:
+            return
+        rule = self.topic_rules.deciding(topic_name, type_str)
+        self._note_rules(topic_name, type_str)
+        if rule is None or not rule.includes or any(sub.topic_name == topic_name for sub in self.subs):
+            self._settled_topics.add(topic_name)
+            return
+        age = self._discovery_ticks - self._first_seen.setdefault(topic_name, self._discovery_ticks)
+        publishers = self.get_publishers_info_by_topic(topic_name)
+        if not publishers or (topic_name.endswith(self._robot_topics) and age < _FLEET_WAIT_TICKS):
+            return
+        self._settled_topics.add(topic_name)
+        try:
+            msg_type = get_message(type_str)
+        except (ImportError, AttributeError, ValueError):
+            self._log_warn(f"Not recording {topic_name}: message type {type_str!r} does not import")
+            return
+        if all(publisher.qos_profile.durability == QoSDurabilityPolicy.TRANSIENT_LOCAL for publisher in publishers):
+            reliable = all(publisher.qos_profile.reliability == QoSReliabilityPolicy.RELIABLE for publisher in publishers)
+            qos = QoSProfile(
+                reliability=QoSReliabilityPolicy.RELIABLE if reliable else QoSReliabilityPolicy.BEST_EFFORT,
+                durability=QoSDurabilityPolicy.TRANSIENT_LOCAL,
+                depth=self.latched_qos.depth,
+            )
+            self.latched_topic_names.add(topic_name.strip("/"))
+            self._register_topic(topic_name, msg_type)
+            self.subs.append(self.create_subscription(msg_type, topic_name, self._create_unthrottled_callback(topic_name), qos, raw=True))
+        else:
+            self._subscribe_discovered(topic_name, msg_type, rate_hz=DEFAULT_THROTTLE_RATE_HZ)
+        self._discovered_subs[topic_name] = self.subs[-1]
+        self._log_info(f"Recording {topic_name} [{type_str}] for rule {rule.text!r}")
+
+    def _warn_unmatched_rules(self) -> None:
+        """Name the rules no topic of the first episode matched."""
+        if self._warned_unmatched:
+            return
+        self._warned_unmatched = True
+        self._match_published_rules()
+        for rule in self.topic_rules.rules:
+            if rule.text not in self._matched_rules:
+                self._log_warn(f"record.topics: rule {rule.text!r} matched no topic of the first episode")
+
     def _discover_state_topic(self, topic_name: str, types: list[str]) -> None:
-        for type_name in types:
-            entry = self._state_types.get(type_name)
+        for type_str in types:
+            entry = self._state_types.get(type_str)
             if entry is None:
                 continue
             msg_type, basename, latched = entry
-            if topic_name.rsplit("/", 1)[-1] != basename:
+            if topic_name.rsplit("/", 1)[-1] != basename or not self._records_topic(topic_name, msg_type):
                 continue
             self._register_topic(topic_name, msg_type)
             if latched:
@@ -669,12 +809,12 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
                 sub = self.create_subscription(
                     msg_type,
                     topic_name,
-                    self._create_throttled_callback(topic_name),
+                    self._create_throttled_callback(topic_name, msg_type),
                     self.qos,
                     raw=True,
                 )
             self.subs.append(sub)
-            self._log_info(f"Discovered state topic: {topic_name} [{type_name}]{' latched' if latched else ''}")
+            self._log_info(f"Discovered state topic: {topic_name} [{type_str}]{' latched' if latched else ''}")
             return
 
     def _subscribe_discovered(self, topic_name: str, msg_type: type, *, rate_hz: float) -> None:
@@ -683,7 +823,7 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
         sub = self.create_subscription(
             msg_type,
             topic_name,
-            self._create_throttled_callback(topic_name, rate_hz=rate_hz),
+            self._create_throttled_callback(topic_name, msg_type, rate_hz=rate_hz),
             self.qos,
             raw=True,
         )
@@ -700,7 +840,7 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
             self._log_warn(f"Backward time jump detected: {self.current_time} -> {new_time}")
             self._throttle_gates.clear()
             with self._tf_lock:
-                self._tf_last_written.clear()
+                self._tf_gates.clear()
 
         self.current_time = new_time
 
@@ -728,20 +868,26 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
             self._ingest_record(history[state], replay_before_ns=_running_ns(history))
         return True
 
-    def _stop_episode(self, episode_id: int, outcome_state: int = 0, outcome_info: str = "") -> None:
-        """Close the current episode writer and record its outcome."""
+    def _stop_episode(self, episode_id: int, outcome_state: int = 0, outcome_info: str = "") -> bool:
+        """Close the current episode writer and record its outcome, False when the episode never had a writer."""
+        recorded = episode_id in self._opened_episodes
+        if not recorded:
+            self._log_error(f"NOT RECORDED episode_id={episode_id}: no writer was opened for it (current is {self.current_sim_episode_id})")
         if self.current_sim_episode_id != episode_id:
             self._log_info(f"stop_episode ignored for episode_id={episode_id} (current is {self.current_sim_episode_id})")
-            return
+            return recorded
         if self.current_metadata is not None and self.current_metadata_path is not None:
             try:
+                self.current_outcome_state = outcome_state
                 self.current_metadata.outcome_state = outcome_state
                 self.current_metadata.outcome_info = outcome_info
                 MetadataWriter.write(self.current_metadata, self.current_metadata_path)
             except Exception as e:
                 self._log_error(f"Failed to write outcome metadata: {e}")
         self._close_current_writer()
+        self._warn_unmatched_rules()
         self._pre_episode_buffer.clear()
+        return recorded
 
     def _start_episode_service_callback(self, request: RecordEpisode.Request, response: RecordEpisode.Response) -> RecordEpisode.Response:
         """Authoritative episode lifecycle: START opens the writer, STOP closes it."""
@@ -750,18 +896,18 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
         if command == request.COMMAND_START:  # pyright: ignore[reportAttributeAccessIssue]
             self._runner_driven = True
             self._log_info(f"start_episode service called: episode_id={episode_id}")
-            self._begin_episode(episode_id, source="runner")
-            response.success = True
-            response.message = f"recording episode {self.current_episode_id}"
+            if not self._begin_episode(episode_id, source="runner") and episode_id == self.current_sim_episode_id and episode_id not in self._opened_episodes:
+                self._open_episode_writer(episode_id)
+            response.success = episode_id in self._opened_episodes
+            response.message = f"recording episode {self.current_episode_id}" if response.success else f"no writer for episode {episode_id}, {self.log_file_path} names the cause"
         elif command == request.COMMAND_STOP:  # pyright: ignore[reportAttributeAccessIssue]
             self._log_info(f"stop_episode service called: episode_id={episode_id} outcome={request.outcome_state}")
-            self._stop_episode(
+            response.success = self._stop_episode(
                 episode_id,
                 outcome_state=int(request.outcome_state),
                 outcome_info=str(request.outcome_info),
             )
-            response.success = True
-            response.message = "stopped"
+            response.message = "stopped" if response.success else f"episode {episode_id} was not recorded"
         else:
             response.success = False
             response.message = f"unknown command {command}"
@@ -778,6 +924,7 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
         self._ingest_record(msg)
         if outcome_state in _TERMINAL_OUTCOMES and not self._runner_driven and int(msg.episode_id) == self.current_sim_episode_id:
             self._close_current_writer()
+            self._warn_unmatched_rules()
 
     def episode_record_history_callback(self, msg: EpisodeRecord):
         """Keep every record of the env's latched history, writing those of the episode being recorded."""
@@ -815,6 +962,8 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
     def initialpose_callback(self, msg: PoseWithCovarianceStamped) -> None:
         """Record the env-level initial pose under the robot its header frame names, else env-scoped."""
         topic = initialpose_topic(msg.header.frame_id, self.env_ns_root)
+        if topic not in self._topic_registry and not self._records_topic(topic, PoseWithCovarianceStamped):
+            return
         self._register_topic(topic, PoseWithCovarianceStamped)
         if self.current_time is None:
             if self._pre_clock_buffer is not None:
@@ -823,8 +972,20 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
         self._write_to_bag_at(topic, msg, self.current_time)
 
     def _records(self, key: str, t_def: TopicDefinition) -> bool:
-        """Default topics always, the others only when listed under optional_topics in data_recorder_config.yaml."""
-        return t_def.recorded or key in self.config.get("optional_topics", [])
+        """Whether a declared topic is recorded, those off by default when listed under optional_topics or chosen by a rule."""
+        return self._records_topic(t_def.name_template, t_def.msg_type, default=t_def.recorded or key in self.config.get("optional_topics", []))
+
+    def _records_topic(self, topic_name: str, msg_type: type, *, default: bool = True) -> bool:
+        """Whether the rules record a topic, one the metrics read being recorded in spite of a rule that excludes it."""
+        type_str = type_name(msg_type)
+        self._note_rules(topic_name, type_str)
+        if self.topic_rules.records(topic_name, type_str, default=default):
+            return True
+        rule = self.topic_rules.deciding(topic_name, type_str)
+        if not default or rule is None or not extraction_reads(topic_name, type_str):
+            return False
+        self._log_error(f"record.topics: rule {rule.text!r} excludes {topic_name}, which the metrics read, so it is recorded all the same")
+        return True
 
     def robots_fleet_callback(self, msg: RobotFleet):
         env_namespace = self.get_namespace().strip("/")
@@ -844,6 +1005,7 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
             if robot_ns not in self.known_robots:
                 self._subscribe_new_robot(robot_ns, robot.model, env_namespace)
         if self._start_service is None:
+            self.discover_topics()
             self._serve_start_episode()
 
     def _serve_start_episode(self) -> None:
@@ -873,6 +1035,8 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
             if isinstance(msg_type, type) and msg_type.__name__ == "CollisionEvents" and not msg_type.__module__.startswith(("arena_", "task_generator_")):
                 continue
             topic_name = t_def.name_template
+            if self._is_subscribed(topic_name):
+                continue
             self._register_topic(topic_name, msg_type)
             if t_def.qos_transient_local:
                 self.latched_topic_names.add(topic_name.strip("/"))
@@ -885,16 +1049,16 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
         cmd_vel_topic, odom_topic = self._control_topics(self._robot_snapshots.get(robot_ns), self.physics or self.simulator)
         for rel, msg_type, rate_hz in (
             (odom_topic, Odometry, _ODOM_THROTTLE_RATE_HZ),
-            (cmd_vel_topic, TwistStamped, DEFAULT_THROTTLE_RATE_HZ),
+            (cmd_vel_topic, TwistStamped, 0.0),
         ):
             topic = f"{ns_prefix}/{rel}"
-            if rel and ("/" in rel or msg_type is Odometry) and topic not in self._topic_registry:
+            if rel and ("/" in rel or msg_type is Odometry) and not self._is_subscribed(topic) and self._records_topic(topic, msg_type):
                 self._register_topic(topic, msg_type)
                 self.subs.append(
                     self.create_subscription(
                         msg_type,
                         topic,
-                        self._create_throttled_callback(topic, rate_hz=rate_hz),
+                        self._create_throttled_callback(topic, msg_type, rate_hz=rate_hz),
                         self.qos,
                         raw=True,
                     )
@@ -946,9 +1110,10 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
             return "", ""
         return str(body["cmd_vel_topic"]), str(body["odom_topic"]) if physics in _CONTROLLER_ODOM_PHYSICS else "odom"
 
-    def _create_throttled_callback(self, topic_name: str, *, rate_hz: float = DEFAULT_THROTTLE_RATE_HZ) -> Callable[[object], None]:
-        """A callback through the topic's rate gate, overridden by record_rates_hz by exact name."""
+    def _create_throttled_callback(self, topic_name: str, msg_type: type, *, rate_hz: float = DEFAULT_THROTTLE_RATE_HZ) -> Callable[[object], None]:
+        """A callback through the topic's rate gate, on the header stamp when the message carries one."""
         interval_ns = min_interval_ns(resolve_rate_hz(self.record_rates_hz, topic_name, rate_hz))
+        stamped = leads_with_header(msg_type)
 
         def callback(msg: object) -> None:
             if self.current_time is None:
@@ -956,7 +1121,8 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
                     self._pre_clock_buffer.append((topic_name, msg))
                 return
             now = self.current_time
-            if self._throttle_gate(topic_name, interval_ns).accept(now):
+            stamp = header_stamp_ns(msg) if stamped and isinstance(msg, (bytes, bytearray)) else 0
+            if self._throttle_gate(topic_name, interval_ns).accept(stamp or now):
                 self._write_to_bag_at(topic_name, msg, now)
 
         return callback
@@ -995,13 +1161,12 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
             self._write_to_bag_at("/tf", tf_cdr.message(raw, by_stamp[stamp_ns]), stamp_ns)
 
     def _accept_transform(self, transform: tf_cdr.Transform) -> bool:
-        """Whether the transform passes its family interval, its stamp recorded when it does. Call under _tf_lock."""
+        """Whether the transform passes the rate gate of its frame pair. Call under _tf_lock."""
         key = (transform.frame_id, transform.child_frame_id)
-        last_ns = self._tf_last_written.get(key)
-        if last_ns is not None and transform.stamp_ns - last_ns < self._tf_interval_ns(transform.child_frame_id):
-            return False
-        self._tf_last_written[key] = transform.stamp_ns
-        return True
+        gate = self._tf_gates.get(key)
+        if gate is None:
+            gate = self._tf_gates[key] = RateGate(self._tf_interval_ns(transform.child_frame_id))
+        return gate.accept(transform.stamp_ns)
 
     def _tf_interval_ns(self, child_frame_id: bytes) -> int:
         """The tf_frames cap of a child frame, the /tf rate when no family pattern matches."""
@@ -1052,7 +1217,7 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
             print(full_msg, flush=True)
 
     def _write_to_bag_at(self, topic_name: str, msg: object, timestamp_ns: int):
-        if self.is_shutting_down:
+        if self.is_shutting_down or topic_name in self._unrecorded:
             return
 
         if isinstance(msg, (bytes, bytearray)):
@@ -1066,6 +1231,10 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
                 return
 
         self._write_serialized(topic_name, serialized_msg, timestamp_ns)
+
+    @property
+    def _metadata_workspace(self) -> str:
+        return str(self.workspace_dir or self.episodes_root or "/opt/arena_ws")
 
     def _write_episode_metadata(self, episode_id: int):
         """Write initial episode_XXX.yaml for this episode."""
@@ -1089,8 +1258,10 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
             agent_name=self.robot_model,
             simulator=self.simulator,
             physics=self.physics,
-            workspace_dir=str(self.workspace_dir or self.episodes_root or "/opt/arena_ws"),
+            workspace_dir=self._metadata_workspace,
+            git=IngestionMetadata.known_git_state(self._metadata_workspace) or (None, None),
         )
+        metadata.record_topics = self.topic_rules.text or None
         try:
             MetadataWriter.write(metadata, self.current_metadata_path)
             self.current_metadata = metadata
@@ -1149,6 +1320,7 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
 
             self.current_metadata.task_generator_episode_id = int(msg.episode_id)
             if int(msg.outcome_state) in _TERMINAL_OUTCOMES:
+                self.current_outcome_state = int(msg.outcome_state)
                 self.current_metadata.outcome_state = int(msg.outcome_state)
                 self.current_metadata.outcome_info = str(msg.outcome_info)
             self.current_metadata.integrity = list(msg.integrity)
@@ -1187,9 +1359,20 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
         if "record_frequencies" in config:
             raise ValueError("data_recorder_config.yaml still sets record_frequencies, which the recorder no longer reads: replace it with record_rates_hz (exact topic name -> rate in Hz, 0 = unthrottled) and rebuild arena_evaluation so the installed share copy is refreshed")
         return {
+            "record_mode": parse_recording_mode(config.get("record_mode", RecordingMode.MCAP)),
+            "mcap_on_failure": bool(config.get("mcap_on_failure", False)),
+            "mcap_topics": list(config.get("mcap_topics") or []),
             "record_rates_hz": _checked_rates(config.get("record_rates_hz") or {}),
             "tf_frames": list(config.get("tf_frames") or []),
+            "tables_skip_tf_frames": list(config.get("tables_skip_tf_frames") or []),
+            "optional_topics": list(config.get("optional_topics") or []),
         }
+
+    def await_episode_end(self) -> None:
+        """Wait, at most `_EPISODE_END_WAIT_S`, for the env to publish how the episode being recorded ended, which a benchmark runner decides itself."""
+        deadline = time.monotonic() + _EPISODE_END_WAIT_S
+        while not self._runner_driven and self._episode_open() and self.current_outcome_state not in _TERMINAL_OUTCOMES and time.monotonic() < deadline:
+            time.sleep(0.02)
 
     def finalize(self):
         """Close the current episode writer and write final metadata."""
@@ -1210,6 +1393,13 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
         self._log_info("Finalizing recording - closing last episode writer...")
 
         self._close_current_writer()
+        if self.episodes_recorded:
+            self._warn_unmatched_rules()
+        if self._git_pending:
+            self._git_reader.join(timeout=_GIT_READ_WAIT_S)
+            self._fill_pending_git_state()
+        if self._git_pending:
+            self._log_warn(f"git state still unread after {_GIT_READ_WAIT_S:.0f} s, {len(self._git_pending)} episodes keep it unknown")
 
         self._log_info(f"Recording finished. {self.episodes_recorded} episodes recorded to {self.episodes_root}")
 
@@ -1240,7 +1430,8 @@ def main(args: list[str] | None = None):
     rclpy.init(args=args)
 
     try:
-        spin_node(DataRecorderNode(), executor=create_executor())
+        node = DataRecorderNode()
+        spin_node(node, executor=create_executor(), before_stop=node.await_episode_end)
     except Exception as e:
         print(f"[DataRecorder] Exception in main: {e}", flush=True)
         import traceback

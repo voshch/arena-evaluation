@@ -131,7 +131,6 @@ class PedestrianRecorder:
         self._sink = sink
         self._meta: dict[str, AgentMeta] = {}
         self._frames: dict[tuple[str, str], set[str]] = defaultdict(set)
-        self._names: set[str] = set()
 
     def record_meta(self, envelope: Envelope[RosAgentMeta], meta: AgentMeta) -> None:
         """Keep the normalised agent metadata of one environment."""
@@ -145,7 +144,6 @@ class PedestrianRecorder:
         env_id = envelope.ref.env_id
         self._frames[(env_id, table)].add(envelope.body.header.frame_id.strip("/"))
         for agent in _agents(envelope, self._meta.get(env_id, AgentMeta())):
-            self._names.add(agent.name.strip("/"))
             columns = agent.table_columns()
             if table == ENGINE_TABLE:
                 columns |= agent.crowd_columns()
@@ -155,10 +153,6 @@ class PedestrianRecorder:
 
     def frames(self) -> dict[tuple[str, str], frozenset[str]]:
         return {key: frozenset(frames) for key, frames in self._frames.items()}
-
-    def names(self) -> frozenset[str]:
-        """Every recorded pedestrian name, which is also the namespace of its tf frame."""
-        return frozenset(self._names)
 
 
 class _CrowdAgentMetaProto(Protocol):
@@ -254,7 +248,7 @@ def _pedestrians_columns(envelope: Envelope[Pedestrians]) -> dict[str, list[Any]
         "vx": [float(ped.twist.linear.x) for ped in peds],
         "vy": [float(ped.twist.linear.y) for ped in peds],
         "vz": [float(ped.twist.linear.z) for ped in peds],
-        "radius_m": nulls,
+        "radius_m": ([_nonzero(float(ped.radius)) for ped in peds] if fields.carries("radius") else nulls),
         "desired_speed": nulls,
         "policy": nulls,
         "agent_type": ([_text_or_none(ped.agent_type) for ped in peds] if fields.carries("agent_type") else nulls),
@@ -287,7 +281,7 @@ def _pedestrian_frame_columns(envelope: Envelope[PedestrianFrame]) -> dict[str, 
         "vx": linear[:, 0].tolist(),
         "vy": linear[:, 1].tolist(),
         "vz": linear[:, 2].tolist(),
-        "radius_m": nulls,
+        "radius_m": [_nonzero(radius) for radius in np.asarray(frame.radius, dtype=np.float32).astype(np.float64).tolist()],
         "desired_speed": nulls,
         "policy": nulls,
         "agent_type": [_text_or_none(agent_type) for agent_type in frame.agent_type],

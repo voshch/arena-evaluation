@@ -4,27 +4,27 @@
 # Keys are flat: every non-name key becomes a launch arg, so a nested `args:`
 # would be forwarded as `args.<key>` and silently dropped.
 - name: nominal
-  mobile: {driver: nav2, local_planner: regulated_pure_pursuit}
+  mobile: {driver: nav2, controller: regulated_pure_pursuit}
 - name: belief-bus
-  mobile: {driver: nav2, local_planner: regulated_pure_pursuit}
+  mobile: {driver: nav2, controller: regulated_pure_pursuit}
   acoustics: arena
   auditory.output.device: none
   robot.hearing: bus
   robot.hearing.policy: belief
 - name: listen-bus
-  mobile: {driver: nav2, local_planner: regulated_pure_pursuit}
+  mobile: {driver: nav2, controller: regulated_pure_pursuit}
   acoustics: arena
   auditory.output.device: none
   robot.hearing: bus
   robot.hearing.policy: listen
 - name: full-bus
-  mobile: {driver: nav2, local_planner: regulated_pure_pursuit}
+  mobile: {driver: nav2, controller: regulated_pure_pursuit}
   acoustics: arena
   auditory.output.device: none
   robot.hearing: bus
   robot.hearing.policy: full
 - name: full-seld
-  mobile: {driver: nav2, local_planner: regulated_pure_pursuit}
+  mobile: {driver: nav2, controller: regulated_pure_pursuit}
   acoustics: arena
   auditory.output.device: none
   robot.hearing: seld

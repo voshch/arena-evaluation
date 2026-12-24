@@ -29,6 +29,8 @@ class LockstepSummary:
     beats_due: int = 0
     # whether a GoTo goal was active, True when unknown
     goal: bool = True
+    sim_s: float = 0.0
+    wall_s: float = 0.0
 
     @property
     def beat_channels(self) -> tuple[str, ...]:
@@ -49,19 +51,28 @@ class LockstepSummary:
         return "fail" if self.goal or self.beats_due > 0 else "idle"
 
     def merge(self, other: LockstepSummary) -> LockstepSummary:
-        rtfs = [r for r in (self.rtf, other.rtf) if r > 0.0]
+        both = (self, other)
+        sim_s = self.sim_s + other.sim_s
+        wall_s = self.wall_s + other.wall_s
+        if any(s.rtf > 0.0 and s.wall_s <= 0.0 for s in both):
+            rtfs = [s.rtf for s in both if s.rtf > 0.0]
+            rtf = sum(rtfs) / len(rtfs)
+        else:
+            rtf = sim_s / wall_s if wall_s > 0.0 else 0.0
         return LockstepSummary(
             active=self.active or other.active,
             stalls=self.stalls + other.stalls,
             stall_s=self.stall_s + other.stall_s,
             max_stall_s=max(self.max_stall_s, other.max_stall_s),
-            rtf=sum(rtfs) / len(rtfs) if rtfs else 0.0,
+            rtf=rtf,
             channels=tuple(sorted(set(self.channels) | set(other.channels))),
             stalled_on=tuple(sorted(set(self.stalled_on) | set(other.stalled_on))),
             ticks=self.ticks + other.ticks,
             beats=self.beats + other.beats,
             beats_due=self.beats_due + other.beats_due,
             goal=self.goal or other.goal,
+            sim_s=sim_s,
+            wall_s=wall_s,
         )
 
     def short(self) -> str:
@@ -85,6 +96,8 @@ class LockstepSummary:
             beats=int(d.get("beats", 0)),
             beats_due=int(d.get("beats_due", 0)),
             goal=bool(d.get("goal", True)),
+            sim_s=float(d.get("sim_s", 0.0)),
+            wall_s=float(d.get("wall_s", 0.0)),
         )
 
 
@@ -129,7 +142,9 @@ class _Window:
     stalls: int = 0
     stall_s: float = 0.0
     max_stall_s: float = 0.0
-    rtf_samples: list[float] = dataclasses.field(default_factory=list)
+    opened: float = 0.0
+    sim_ns: int = 0
+    tick_ns: int | None = None
     channels: set[str] = dataclasses.field(default_factory=set)
     stalled_on: set[str] = dataclasses.field(default_factory=set)
     stall_since: float | None = None
@@ -158,12 +173,15 @@ class LockstepMonitor:
         self._waiting: set[str] = set()
         self._counters = _Counters()
         self._names: dict[str, str] = {}
+        self._tick_ns: int | None = None
 
     def observe(self, msg: LockstepStatus, now: float) -> None:
         waiting = set(msg.waiting_on)
         channels = {ch.name for reg in msg.registrations for ch in reg.channels if ch.hard}
         counters = _Counters.from_msg(msg)
+        tick_ns = msg.tick.sec * 10**9 + msg.tick.nanosec or None
         with self._lock:
+            self._tick_ns = tick_ns or self._tick_ns
             self._active = bool(msg.active)
             self._channels = channels
             self._waiting = waiting
@@ -176,6 +194,10 @@ class LockstepMonitor:
             for w in self._windows.values():
                 w.active = w.active or bool(msg.active)
                 w.channels |= channels
+                if tick_ns is not None:
+                    if msg.active and w.tick_ns is not None and tick_ns > w.tick_ns:
+                        w.sim_ns += tick_ns - w.tick_ns
+                    w.tick_ns = tick_ns
                 if waiting:
                     w.stalled_on |= waiting
                     if w.stall_since is None:
@@ -183,8 +205,6 @@ class LockstepMonitor:
                         w.stalls += 1
                 else:
                     w.end_stall(now)
-                    if msg.active and msg.measured_rtf > 0.0:
-                        w.rtf_samples.append(float(msg.measured_rtf))
 
     def open(self, key: object, now: float, env: str = "") -> None:
         """env scopes the beat counts to channels whose topic lies under that namespace."""
@@ -194,6 +214,8 @@ class LockstepMonitor:
                 channels=set(self._channels),
                 env=env,
                 base=self._counters,
+                opened=now,
+                tick_ns=self._tick_ns,
             )
             if self._waiting:
                 w.stalled_on |= self._waiting
@@ -207,17 +229,21 @@ class LockstepMonitor:
             w.end_stall(now)
             delta = w.folded.plus(self._counters, w.base)
             beat_topics = [t for t in delta.due if _in_env(t, w.env) and self._names.get(t, "").startswith(BEAT_PREFIXES)]
+            sim_s = w.sim_ns / 1e9
+            wall_s = max(now - w.opened, 0.0) if w.active else 0.0
             return LockstepSummary(
                 active=w.active,
                 stalls=w.stalls,
                 stall_s=w.stall_s,
                 max_stall_s=w.max_stall_s,
-                rtf=sum(w.rtf_samples) / len(w.rtf_samples) if w.rtf_samples else 0.0,
+                rtf=sim_s / wall_s if wall_s > 0.0 else 0.0,
                 channels=tuple(sorted(w.channels)),
                 stalled_on=tuple(sorted(w.stalled_on)),
                 ticks=delta.ticks,
                 beats=sum(delta.received[t] for t in beat_topics),
                 beats_due=sum(delta.due[t] for t in beat_topics),
+                sim_s=sim_s,
+                wall_s=wall_s,
             )
 
 
@@ -229,7 +255,7 @@ def format_table(header: typing.Sequence[str], table: typing.Sequence[typing.Seq
 
 
 def format_report(rows: typing.Sequence[tuple[str, str, LockstepSummary]]) -> str:
-    """One line per (contestant, stage): verdict, stalls, longest stall, mean rtf, gated ticks, beats received/due, beat channels, stalled channels."""
+    """One line per (contestant, stage): verdict, stalls, longest stall, sim over wall rtf, gated ticks, beats received/due, beat channels, stalled channels."""
     header = (
         "contestant",
         "stage",

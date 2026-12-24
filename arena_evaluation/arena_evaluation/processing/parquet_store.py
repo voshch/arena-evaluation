@@ -33,6 +33,11 @@ class TopicParquetStore:
         return stamp == TopicParquetStore._stamp()
 
     @staticmethod
+    def is_complete(source_dir: pathlib.Path) -> bool:
+        """True when source_dir holds a finished extraction of any layout."""
+        return (source_dir / TopicParquetStore.VERSION_FILE).is_file()
+
+    @staticmethod
     def mark_complete(source_dir: pathlib.Path) -> None:
         """Atomically stamp a finished extraction so later runs read it instead of extracting again."""
         atomic_write_text(

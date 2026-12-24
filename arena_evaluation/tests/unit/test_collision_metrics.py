@@ -37,6 +37,32 @@ def _events(event_count, *, wall_count=None, static_count=None, ped_count=None) 
     )
 
 
+def _robot_track(samples: int) -> pl.DataFrame:
+    return pl.DataFrame(
+        {
+            "t_ns": [index * SEC_NS for index in range(samples)],
+            "x": [0.0] * samples,
+            "y": [0.0] * samples,
+            "yaw": [0.0] * samples,
+            "vx": [0.0] * samples,
+            "vy": [0.0] * samples,
+        }
+    )
+
+
+def _contacts(hits: list[tuple[int, str, str]]) -> pl.DataFrame:
+    return pl.DataFrame(
+        {
+            "t_ns": [t_ns for t_ns, _, _ in hits],
+            "obstacle_id": [obstacle_id for _, obstacle_id, _ in hits],
+            "kind": [kind for _, _, kind in hits],
+            "obstacle_x": [1.0] * len(hits),
+            "obstacle_y": [0.0] * len(hits),
+        },
+        schema={"t_ns": pl.Int64, "obstacle_id": pl.String, "kind": pl.String, "obstacle_x": pl.Float64, "obstacle_y": pl.Float64},
+    )
+
+
 def _episode(
     events: pl.DataFrame | None,
     *,
@@ -47,6 +73,7 @@ def _episode(
     topics: dict[str, pl.DataFrame] = {}
     if events is not None:
         topics["robot_collision_events"] = events
+        topics["robot_tracks"] = _robot_track(len(events))
     if contacts is not None:
         topics["robot_collision_contacts"] = contacts
     return AlignedEpisodeBundle(
@@ -62,12 +89,12 @@ def _episode(
 
 def test_a_kind_the_stream_never_recorded_is_null():
     events = _events(
-        [0, 2, 0],
+        [0, 1, 0],
         wall_count=[None, None, None],
         static_count=[None, None, None],
         ped_count=[None, None, None],
     )
-    results = CollisionMetricsCalculator(PARAMS).calculate(_episode(events), {})
+    results = CollisionMetricsCalculator(PARAMS).calculate(_episode(events, contacts=_contacts([(SEC_NS, "ped_1", "pedestrian")])), {})
     assert results["collision_amount"] == 1
     assert results["collision_amount_wall"] is None
     assert results["collision_amount_static"] is None

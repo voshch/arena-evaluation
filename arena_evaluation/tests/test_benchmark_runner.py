@@ -982,6 +982,27 @@ def test_build_pending_sim_stalled_failure_retried_without_flag(tmp_path: pathli
     assert [s.key for s in steps] == ["pa/s1"]
 
 
+def test_build_pending_unrecorded_episode_failure_retried_without_flag(tmp_path: pathlib.Path):
+    suite = _make_suite("s1")
+    contest = _make_contest("pa")
+    state_steps = {
+        "pa/s1": StepResult(
+            "pa/s1",
+            "failed",
+            None,
+            0.0,
+            1.0,
+            StepErrorKind.RECORDER,
+            "episode 2 was not recorded",
+        ),
+        "pa_unobstructed_robot/s1": StepResult("pa_unobstructed_robot/s1", "ok", None, 0.0, 1.0, None, None),
+        "unhindered_peds/s1": StepResult("unhindered_peds/s1", "ok", None, 0.0, 1.0, None, None),
+    }
+    run_dir = _fake_run_dir(state_steps)
+    steps = build_pending(suite, contest, 1.0, run_dir, retry_failed=False, record_root=tmp_path)
+    assert [s.key for s in steps] == ["pa/s1"]
+
+
 def test_build_pending_failed_with_retry_included(tmp_path: pathlib.Path):
     suite = _make_suite("s1")
     contest = _make_contest("pa")
@@ -1613,7 +1634,7 @@ def test_stage_params_scenario_file_strips_suffix_under_the_mode_namespace():
     from arena_evaluation.benchmark.runner import stage_params
     from rcl_interfaces.msg import ParameterType
 
-    params = stage_params({"scenario": {"file": "4.json"}}, _selected("scenario", "scenario"), NAMESPACES)
+    params = stage_params({"scenario": {"file": "4.json"}}, _selected("scenario", "scenario"), NAMESPACES, {"runtime.scenario.file"})
     assert [p.name for p in params] == ["runtime.scenario.file"]
     assert params[0].value.type == ParameterType.PARAMETER_STRING
     assert params[0].value.string_value == "4"
@@ -1646,7 +1667,7 @@ def test_stage_params_random_nested_counts():
     from arena_evaluation.benchmark.runner import stage_params
     from rcl_interfaces.msg import ParameterType
 
-    by_name = {p.name: p for p in stage_params({"random": {"dynamic": {"min": 2, "max": 5}}}, _selected(), NAMESPACES)}
+    by_name = {p.name: p for p in stage_params({"random": {"dynamic": {"min": 2, "max": 5}}}, _selected(), NAMESPACES, {"runtime.random.dynamic.n"})}
     assert by_name["runtime.random.dynamic.n"].value.type == ParameterType.PARAMETER_INTEGER_ARRAY
     assert list(by_name["runtime.random.dynamic.n"].value.integer_array_value) == [2, 5]
 
@@ -1654,7 +1675,42 @@ def test_stage_params_random_nested_counts():
 def test_stage_params_empty_config_yields_empty():
     from arena_evaluation.benchmark.runner import stage_params
 
-    assert stage_params({}, _selected(), NAMESPACES) == []
+    assert stage_params({}, _selected(), NAMESPACES, set()) == []
+
+
+SHARED_NAME = {
+    "robots": {"random": "runtime.robots_random"},
+    "obstacles": {"random": "runtime.random"},
+}
+
+
+def test_stage_params_send_a_leaf_of_a_mode_name_two_axes_share_only_where_it_is_declared():
+    from arena_evaluation.benchmark.runner import stage_params
+
+    params = stage_params(
+        {"random": {"dynamic": {"min": 1, "max": 2}, "goal_zone": "hall"}},
+        _selected(),
+        SHARED_NAME,
+        {"runtime.random.dynamic.n", "runtime.robots_random.goal_zone"},
+    )
+    assert {p.name for p in params} == {"runtime.random.dynamic.n", "runtime.robots_random.goal_zone"}
+
+
+def test_stage_params_send_a_leaf_no_axis_declares_to_every_axis_of_the_mode():
+    from arena_evaluation.benchmark.runner import stage_params
+
+    params = stage_params({"random": {"typo": 1}}, _selected(), SHARED_NAME, set())
+    assert {p.name for p in params} == {"runtime.random.typo", "runtime.robots_random.typo"}
+
+
+def test_stage_request_sends_the_obstacle_block_of_random_only_to_the_obstacles_axis():
+    from arena_evaluation.benchmark.runner import stage_request
+    from arena_runtime.env.task_layer import task_layer
+
+    layer = task_layer()
+    req = stage_request(_make_cell(stage_config={"random": {"dynamic": {"min": 2, "max": 3}, "static": {"min": 1, "max": 1}}}))
+    assert set(_request_params(req, layer, "obstacles", "random")) == {"dynamic.n", "static.n"}
+    assert _request_params(req, layer, "robots", "random") == {}
 
 
 def test_stage_params_follow_the_selected_modes_of_every_axis():
@@ -1664,6 +1720,7 @@ def test_stage_params_follow_the_selected_modes_of_every_axis():
         {"scenario": {"file": "x"}, "random": {"n": 3}},
         _selected("scenario", "random"),
         NAMESPACES,
+        {"runtime.scenario.file", "runtime.random.n"},
     )
     assert {p.name for p in params} == {"runtime.scenario.file", "runtime.random.n"}
 
@@ -1676,6 +1733,7 @@ def test_stage_params_drop_unselected_and_unregistered_modes():
             {"unrelated": {"key": "value"}, "scenario": {"file": "x"}},
             _selected(),
             NAMESPACES,
+            set(),
         )
         == []
     )
@@ -1688,6 +1746,7 @@ def test_stage_params_use_the_namespace_of_a_runtime_with_its_own_axes():
         {"convoy": {"gap": 2.0}},
         {"fleet": ["convoy"]},
         {"fleet": {"convoy": "runtime.fleet.convoy"}},
+        {"runtime.fleet.convoy.gap"},
     )
     assert [(p.name, p.value.double_value) for p in params] == [("runtime.fleet.convoy.gap", 2.0)]
 
@@ -1695,7 +1754,7 @@ def test_stage_params_use_the_namespace_of_a_runtime_with_its_own_axes():
 def test_stage_params_share_one_entry_between_axes_on_one_namespace():
     from arena_evaluation.benchmark.runner import stage_params
 
-    params = stage_params({"scenario": {"file": "x"}}, _selected("scenario", "scenario"), NAMESPACES)
+    params = stage_params({"scenario": {"file": "x"}}, _selected("scenario", "scenario"), NAMESPACES, {"runtime.scenario.file"})
     assert [p.name for p in params] == ["runtime.scenario.file"]
 
 
@@ -1708,6 +1767,7 @@ def test_stage_params_skip_non_dict_top_level():
             {"scenario": "not_a_dict", "random": {"n": 3}},
             _selected("scenario", "random"),
             NAMESPACES,
+            {"runtime.random.n"},
         )
     ] == ["runtime.random.n"]
 
@@ -1722,6 +1782,7 @@ def test_stage_params_typed_values():
             {"random": {"a_int": 7, "a_str": "hello", "a_bool": True, "a_float": 3.14}},
             _selected(),
             NAMESPACES,
+            set(),
         )
     }
     assert by_name["a_int"].value.type == ParameterType.PARAMETER_INTEGER

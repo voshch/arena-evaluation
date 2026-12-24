@@ -40,6 +40,7 @@ from arena_runtime_msgs.msg import (
 from geometry_msgs.msg import TransformStamped, Twist
 from tf2_msgs.msg import TFMessage
 
+from arena_evaluation.ingestion.metadata import IngestionMetadata
 from arena_evaluation.ingestion.recorder import DataRecorderNode
 from arena_evaluation.storage.schemas import RunMetadata
 
@@ -95,6 +96,7 @@ def make_node(tmp_path_factory):
                 Parameter("record_data_dir", value=str(root / "episodes")),
                 Parameter("sim", value="gazebo"),
                 Parameter("sim.physics", value="mujoco"),
+                Parameter("record.mode", value="mcap"),
             ]
         )
         nodes.append(node)
@@ -204,7 +206,10 @@ def _build_full_node(argv, **node_kwargs):
 
 @pytest.fixture
 def full_node(tmp_path, fake_share):
-    node = _build_full_node(["pytest", "--dir", str(tmp_path / "episodes")])
+    node = _build_full_node(
+        ["pytest", "--dir", str(tmp_path / "episodes")],
+        parameter_overrides=[Parameter("record.mode", value="mcap")],
+    )
     yield node
     try:
         node.destroy_node()
@@ -264,7 +269,7 @@ def test_throttled_callback_respects_the_rate_gate(make_node, tmp_path):
     read = _bag(node, tmp_path / "bag")
     node._register_topic("/cmd_vel", String)
     node.current_time = 0
-    cb = node._create_throttled_callback("/cmd_vel")
+    cb = node._create_throttled_callback("/cmd_vel", String)
     cb(_string("m1"))
     node.current_time = 49_999_999
     cb(_string("m2"))
@@ -278,7 +283,7 @@ def test_throttled_callback_respects_the_rate_gate(make_node, tmp_path):
 
 def test_throttled_callback_buffers_before_first_clock(make_node):
     node = make_node()
-    cb = node._create_throttled_callback("/cmd_vel")
+    cb = node._create_throttled_callback("/cmd_vel", String)
     cb("m1")
     assert node._pre_clock_buffer == [("/cmd_vel", "m1")]
     assert node._write_drop_count == 0
@@ -290,11 +295,11 @@ def test_throttled_callback_drops_message_when_clock_buffer_already_flushed(make
     node = make_node()
     read = _bag(node, tmp_path / "bag")
     node._register_topic("/a", String)
-    node._create_throttled_callback("/a")(_string("m0"))
+    node._create_throttled_callback("/a", String)(_string("m0"))
     node.clock_callback(Clock())  # flush path drops _pre_clock_buffer
     assert node._pre_clock_buffer is None
     node.current_time = None
-    cb = node._create_throttled_callback("/cmd_vel")
+    cb = node._create_throttled_callback("/cmd_vel", String)
     cb(_string("m1"))
     assert _strings(read()) == [(0, "m0")]
 
@@ -374,13 +379,13 @@ def test_stop_episode_keeps_the_transforms_already_written(make_node, tmp_path):
 def test_clock_backward_jump_clears_the_tf_frame_state(make_node):
     node = make_node(current_time=10_000_000_000)
     node._tf_callback(_tf_message(("map", "odom", 1.0, 9_000_000_000)))
-    assert node._tf_last_written == {(b"map", b"odom"): 9_000_000_000}
+    assert list(node._tf_gates) == [(b"map", b"odom")]
     msg = Clock()
     msg.clock.sec = 5
 
     node.clock_callback(msg)
 
-    assert node._tf_last_written == {}
+    assert node._tf_gates == {}
 
 
 # Writer plumbing: _register_topic / _ensure_topic_in_bag / _write_to_bag_at
@@ -388,8 +393,9 @@ def test_clock_backward_jump_clears_the_tf_frame_state(make_node):
 
 def test_register_topic_fallback_to_str_when_no_module(make_node):
     node = make_node()
-    node._register_topic("/mystery", object())
-    assert node._topic_registry["/mystery"].type == str(object())
+    mystery = object()
+    node._register_topic("/mystery", mystery)
+    assert node._topic_registry["/mystery"].type == str(mystery)
 
 
 def test_write_to_bag_at_noop_when_shutting_down(make_node, tmp_path):
@@ -442,6 +448,7 @@ def test_write_to_bag_at_raw_bytes_reach_the_bag_unchanged(
 def _node_fixture(tmp_path, namespace: str | None = None, **parameters):
     overrides = [
         Parameter("record_data_dir", value=str(tmp_path / "episodes")),
+        Parameter("record.mode", value="mcap"),
         *(Parameter(name, value=value) for name, value in parameters.items()),
     ]
     node = DataRecorderNode(namespace=namespace, parameter_overrides=overrides)
@@ -796,6 +803,28 @@ def test_update_metadata_from_episode_populates_fields(make_node, tmp_path):
     assert yaml.safe_load((tmp_path / "episode.yaml").read_text())["map"] == "hospital_1"
 
 
+def test_finalize_writes_the_git_state_into_episodes_closed_before_it_was_read(make_node, tmp_path):
+    repo = tmp_path / "ws" / "src" / "Arena"
+    repo.mkdir(parents=True)
+    git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run([*git, "init", "-q"], check=True)
+    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "a"], check=True)
+    sha = subprocess.run([*git, "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+    release = threading.Event()
+    node = make_node(git_workspace=str(tmp_path / "ws"), current_metadata=_make_run_metadata(), current_metadata_path=tmp_path / "episode.yaml")
+    node._git_reader = threading.Thread(target=lambda: release.wait(5) and IngestionMetadata.git_state(str(tmp_path / "ws")), daemon=True)
+    node._git_reader.start()
+
+    node._finalize_episode_metadata()
+    assert "arena_git_sha" not in yaml.safe_load((tmp_path / "episode.yaml").read_text())
+    release.set()
+    node.finalize()
+
+    recorded = yaml.safe_load((tmp_path / "episode.yaml").read_text())
+    assert (recorded["arena_git_sha"], recorded["arena_git_dirty"]) == (sha, False)
+    assert node._git_pending == []
+
+
 def test_update_metadata_from_episode_write_failure_logged(make_node, tmp_path):
     node = make_node(current_metadata=_make_run_metadata(), current_sim_episode_id=3)
     node.current_metadata_path = _unwritable(tmp_path / "episode.yaml")
@@ -876,7 +905,7 @@ def test_start_episode_recording_opens_writer_and_flushes_buffer(make_node, tmp_
 
     assert "env_0/state/episode" in node.recorded_topics
     assert node._pre_episode_buffer == []
-    assert node._write_success_count == 0
+    assert node._write_success_count == 1
 
     node._close_current_writer()
     assert _mcap_rows(ep_dir / "episode_000.mcap") == [("env_0/state/episode", b"\x01\x02", 12345)]
@@ -894,6 +923,46 @@ def test_start_episode_recording_writer_failure_sets_writer_none(make_node, tmp_
     assert node._episode_id_offset == 1
     assert any("Failed to open MCAP writer" in e for e in _log(node, "ERROR"))
     assert (node.episodes_root / "episode_000" / "episode_000.yaml").exists()
+
+
+def test_start_answers_no_writer_until_a_repeated_start_opens_it(make_node, tmp_path):
+    node = _recording_node(make_node, tmp_path)
+    options = tmp_path / "share" / "config" / "mcap_writer_options.yaml"
+    options.parent.mkdir(parents=True)
+    options.write_text("{{{{ not yaml")
+    refused = RecordEpisode.Response()
+    node._start_episode_service_callback(_service_request(episode_id=4), refused)
+    options.unlink()
+    opened = RecordEpisode.Response()
+    node._start_episode_service_callback(_service_request(episode_id=4), opened)
+
+    assert (refused.success, opened.success) == (False, True)
+    assert refused.message.startswith("no writer for episode 4")
+    assert opened.message == "recording episode 0"
+    assert node._episode_id_offset == 1
+    node._register_topic("/env_0/state/episode", EpisodeRecord)
+    node._write_to_bag_at("/env_0/state/episode", b"\x01\x02", 12345)
+    stopped = RecordEpisode.Response()
+    node._start_episode_service_callback(_service_request(episode_id=4, command=RecordEpisode.Request.COMMAND_STOP), stopped)
+    assert (stopped.success, stopped.message) == (True, "stopped")
+    assert _mcap_rows(node.episodes_root / "episode_000" / "episode_000.mcap") == [("env_0/state/episode", b"\x01\x02", 12345)]
+
+
+def test_stop_of_an_episode_without_a_writer_answers_not_recorded(make_node, tmp_path):
+    node = _recording_node(make_node, tmp_path)
+    (tmp_path / "share" / "config").mkdir(parents=True)
+    (tmp_path / "share" / "config" / "mcap_writer_options.yaml").write_text("{{{{ not yaml")
+    node._start_episode_service_callback(_service_request(episode_id=4), RecordEpisode.Response())
+    unopened = RecordEpisode.Response()
+    node._start_episode_service_callback(_service_request(episode_id=4, command=RecordEpisode.Request.COMMAND_STOP), unopened)
+    unstarted = RecordEpisode.Response()
+    node._start_episode_service_callback(_service_request(episode_id=5, command=RecordEpisode.Request.COMMAND_STOP), unstarted)
+
+    assert (unopened.success, unopened.message) == (False, "episode 4 was not recorded")
+    assert (unstarted.success, unstarted.message) == (False, "episode 5 was not recorded")
+    errors = _log(node, "ERROR")
+    assert any("NOT RECORDED episode_id=4" in e for e in errors)
+    assert any("NOT RECORDED episode_id=5" in e for e in errors)
 
 
 # _close_current_writer (flush + flatten + rosbag metadata merge)
@@ -1005,7 +1074,12 @@ def test_finalize_closes_writer_once(make_node, tmp_path, capsys):
 
 
 def test_destroy_node_calls_finalize(tmp_path):
-    node = DataRecorderNode(parameter_overrides=[Parameter("record_data_dir", value=str(tmp_path / "episodes"))])
+    node = DataRecorderNode(
+        parameter_overrides=[
+            Parameter("record_data_dir", value=str(tmp_path / "episodes")),
+            Parameter("record.mode", value="mcap"),
+        ]
+    )
     node.destroy_node()
     assert node.is_shutting_down is True
 

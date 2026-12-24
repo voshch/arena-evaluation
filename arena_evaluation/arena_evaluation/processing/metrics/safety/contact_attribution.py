@@ -535,13 +535,15 @@ def _contact_bouts(
     *,
     merge_gap_ns: int,
 ) -> list[ContactEvent]:
-    """Contact intervals of the recorded collision stream; the clearance and bumper streams stand in when it is absent or empty."""
+    """Contact intervals of the recorded collision stream, completed from bumper counts and, for unrecorded pedestrian contacts, the clearance."""
     contact_rows = episode_table(episode, ROBOT_COLLISION_CONTACTS_TOPIC)
     if contact_rows is not None and not contact_rows.is_empty():
         return _contacts_from_table(cc_df=contact_rows, robot=robot, tracks=tracks, merge_gap_ns=merge_gap_ns)
 
+    bumper = episode_table(episode, ROBOT_COLLISION_EVENTS_TOPIC)
+    pedestrians_recorded = contact_rows is not None or (bumper is not None and "ped_count" in bumper.columns and bumper["ped_count"].count() > 0)
     events: list[ContactEvent] = []
-    for track in tracks.values():
+    for track in () if pedestrians_recorded else tracks.values():
         if len(track.t_ns) == 0 or len(robot.t_ns) == 0:
             continue
         t_lo = max(int(robot.t_ns[0]), int(track.t_ns[0]))
@@ -565,7 +567,6 @@ def _contact_bouts(
             for start, end in contiguous_spans(clearance <= 0.0, robot_window.t_ns, merge_gap_ns)
         )
 
-    bumper = episode_table(episode, ROBOT_COLLISION_EVENTS_TOPIC)
     if bumper is not None and not bumper.is_empty():
         bumper_hits = bumper.select("t_ns", "wall_count", "static_count").filter((pl.col("wall_count") > 0) | (pl.col("static_count") > 0)).sort("t_ns")
         # agent-contracts: ignore AC004 - materializes ContactEvent dataclasses

@@ -7,6 +7,7 @@ import math
 import numpy as np
 import polars as pl
 import pytest
+import scipy.stats
 
 from arena_evaluation.analytics.stats import (
     CLUSTER_BOOTSTRAP_SCHEMA,
@@ -48,25 +49,18 @@ def test_cluster_bootstrap_ci_validation_empty_ungrouped_and_single_cluster() ->
 
     grouped = cluster_bootstrap_ci(df, "val", group_cols=("planner",), n_boot=200, ci_level=0.90, random_seed=42).sort("planner")
     dwb, teb = grouped.to_dicts()
-    # dwb: 4 clusters [1, 2, 3, 6], mean=3.0; bootstrap quantiles/SE pinned at seed=42, n_boot=200
     assert dwb["n_obs"] == 4
     assert dwb["n_clusters"] == 4
     assert dwb["mean"] == 3.0
-    assert dwb["std_error"] == pytest.approx(0.9283696941115234)
-    assert dwb["ci_low"] == pytest.approx(1.75)
-    assert dwb["ci_high"] == pytest.approx(4.762499999999996)
+    assert dwb["std_error"] == pytest.approx(math.sqrt(14.0 / 3.0) / 2.0)
+    assert (dwb["ci_low"], dwb["ci_high"]) == pytest.approx(scipy.stats.t.interval(0.90, 3, loc=3.0, scale=math.sqrt(14.0 / 3.0) / 2.0))
     assert dwb["basic_low"] == pytest.approx(1.2375000000000043)
     assert dwb["basic_high"] == pytest.approx(4.25)
 
-    # teb: 1 cluster [5, 7], mean=6.0, zero spread, degenerate CI == mean
     assert teb["n_obs"] == 2
     assert teb["n_clusters"] == 1
     assert teb["mean"] == 6.0
-    assert teb["std_error"] == 0.0
-    assert teb["ci_low"] == 6.0
-    assert teb["ci_high"] == 6.0
-    assert teb["basic_low"] == 6.0
-    assert teb["basic_high"] == 6.0
+    assert [teb[name] for name in ("std_error", "ci_low", "ci_high", "basic_low", "basic_high")] == [None] * 5
 
     ungrouped = cluster_bootstrap_ci(df, "val", group_cols=(), n_boot=200, ci_level=0.90, random_seed=42)
     row = ungrouped.to_dicts()[0]
@@ -74,9 +68,8 @@ def test_cluster_bootstrap_ci_validation_empty_ungrouped_and_single_cluster() ->
     assert row["n_obs"] == 6
     assert row["n_clusters"] == 4
     assert row["mean"] == 4.0
-    assert row["std_error"] == pytest.approx(0.6135771886481514)
-    assert row["ci_low"] == pytest.approx(3.0)
-    assert row["ci_high"] == pytest.approx(5.0)
+    assert row["std_error"] == pytest.approx(math.sqrt(40.0 / 3.0) / 6.0)
+    assert (row["ci_low"], row["ci_high"]) == pytest.approx(scipy.stats.t.interval(0.90, 3, loc=4.0, scale=math.sqrt(40.0 / 3.0) / 6.0))
 
 
 def test_paired_treatment_diff_edge_cases() -> None:
@@ -114,7 +107,6 @@ def test_paired_treatment_diff_edge_cases() -> None:
     zero_res = paired_treatment_diff(zero_df, "val", treatment_a="a", treatment_b="b", n_boot=100, random_seed=42)
     assert zero_res.cohens_dz is None
 
-    # Single cluster: ci_low == ci_high == mean_diff, p_value == 1.0
     one_cluster = paired_treatment_diff(
         df.filter(pl.col("seed") == 1),
         "val",
@@ -123,8 +115,7 @@ def test_paired_treatment_diff_edge_cases() -> None:
         n_boot=100,
     )
     assert one_cluster.n_clusters == 1
-    assert one_cluster.ci_low == 2.0
-    assert one_cluster.ci_high == 2.0
+    assert (one_cluster.ci_low, one_cluster.ci_high) == (None, None)
     assert one_cluster.p_value == 1.0
 
     no_cluster = paired_treatment_diff(

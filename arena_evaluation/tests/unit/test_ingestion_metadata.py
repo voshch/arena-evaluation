@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 
 import pytest
 
@@ -43,6 +44,33 @@ def test_create_episode_metadata_none_planner_is_rejected(tmp_path):
 
 
 # get_git_sha / is_git_dirty
+
+
+def test_git_state_is_read_once_per_checkout(tmp_path):
+    repo = tmp_path / "src" / "Arena"
+    repo.mkdir(parents=True)
+    git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run([*git, "init", "-q"], check=True)
+    (repo / "a.txt").write_text("a")
+    subprocess.run([*git, "add", "a.txt"], check=True)
+    subprocess.run([*git, "commit", "-q", "-m", "a"], check=True)
+    sha = subprocess.run([*git, "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+
+    assert IngestionMetadata.known_git_state(str(tmp_path)) is None
+    assert IngestionMetadata.git_state(str(tmp_path)) == (sha, False)
+    (repo / "a.txt").write_text("b")
+    assert IngestionMetadata.known_git_state(str(tmp_path)) == (sha, False)
+    assert IngestionMetadata.create_episode_metadata(**_base_kwargs(tmp_path)).arena_git_dirty is False
+
+
+def test_episode_metadata_records_a_git_state_not_yet_read_as_unknown(tmp_path):
+    meta = IngestionMetadata.create_episode_metadata(**_base_kwargs(tmp_path), git=(None, None))
+    dest = tmp_path / "episode_000.yaml"
+    MetadataWriter.write(meta, dest)
+    loaded = MetadataWriter.read(dest)
+
+    assert loaded.arena_git_sha is None
+    assert loaded.arena_git_dirty is None
 
 
 # YAML round-trip (the per-episode episode_XXX.yaml lifecycle)

@@ -19,6 +19,8 @@ import rclpy
 from arena_evaluation_msgs.msg import BenchmarkState
 from arena_evaluation_msgs.srv import RecordEpisode
 from arena_rclpy_mixins import ActionClientWrapper, ClientWrapper
+from arena_rclpy_mixins.stop_budget import child_grace_s
+from arena_runtime.env.stream_watch import ENV_FAULT
 from arena_runtime.env.task_layer import decode_modes, task_layer
 from arena_runtime_msgs.action import RunEpisode
 from arena_runtime_msgs.msg import (
@@ -32,22 +34,31 @@ from arena_runtime_msgs.srv import DespawnEnv, LifecycleHold, QueueEpisode, Spaw
 from rcl_interfaces.msg import Parameter, ParameterType, ParameterValue
 from rcl_interfaces.srv import GetParameters, SetParameters
 from rclpy.action.client import ClientGoalHandle
+from rclpy.executors import SingleThreadedExecutor
+from rclpy.qos import QoSProfile, ReliabilityPolicy
+from rosgraph_msgs.msg import Clock
 
 from .lockstep import LockstepSummary, format_report, format_table
 from .progress_display import BenchmarkProgressDisplay
 from .runner_plan import (
+    _ABORTING,
     _ADAPTER_RESET_FAILED,
     _ARENA_ORPHAN_GRACE_S,
     _ARENA_SIGINT_GRACE_S,
     _ARENA_SIGTERM_GRACE_S,
     _CANCEL_SETTLE_S,
+    _CLOCK_PROBE_S,
     _HEARTBEAT_S,
     _HOLD_RELEASE_TRIES,
     _HUNG_EXIT_CODE,
     _LOOP_DEADLINE_S,
     _OUTCOME_LABELS,
+    _RECORDER_CLOSE_S,
+    _RESULT_RETRY_S,
     _SIM_STALL_S,
     _SYSTEMIC,
+    _TRANSPORT_GRACE_S,
+    _TRANSPORT_POLL_S,
     ARENA_NODE_FQN,
     STATE_TOPIC,
     _all_steps_grid,
@@ -71,6 +82,7 @@ from .runner_plan import (
     group_pending,
     pick_block,
     preload_targets,
+    recorder_args,
     resolve_planner_identity,
     robot_has_depth_camera,
     scripted_driver_failure,
@@ -137,6 +149,8 @@ if typing.TYPE_CHECKING:
         _env_subs: dict[int, list[Subscription]]
         _recorder_clients: dict[int, ClientWrapper]
         _triggered_episodes: dict[int, set[int]]
+        _recorder_procs: dict[int, asyncio.subprocess.Process]
+        _recorder_started: dict[int, set[int]]
         _env_holds: bool
         _sim_dead: asyncio.Event
         _sim_dead_reason: str
@@ -157,6 +171,30 @@ else:
 
     class _RunnerHost:
         pass
+
+
+def _probe_clock(timeout_s: float) -> float | None:
+    """Latest /clock a fresh DDS participant hears within timeout_s, None when it hears none."""
+    context = rclpy.Context()
+    rclpy.init(context=context)
+    executor = SingleThreadedExecutor(context=context)
+    node = rclpy.create_node("arena_benchmark_clock_probe", context=context)
+    heard: list[float] = []
+
+    def on_clock(msg: Clock) -> None:
+        heard.append(msg.clock.sec + msg.clock.nanosec * 1e-9)
+
+    try:
+        node.create_subscription(Clock, "/clock", on_clock, QoSProfile(depth=10, reliability=ReliabilityPolicy.BEST_EFFORT))
+        executor.add_node(node)
+        deadline = time.monotonic() + timeout_s
+        while len(heard) < 2 and time.monotonic() < deadline:
+            executor.spin_once(timeout_sec=0.2)
+        return max(heard, default=None)
+    finally:
+        executor.shutdown()
+        node.destroy_node()
+        context.try_shutdown()
 
 
 class _RunnerEnvMixin(_RunnerHost):
@@ -202,18 +240,25 @@ class _RunnerEnvMixin(_RunnerHost):
 
     def _deadman(self) -> None:
         """Loop-watchdog callback: the event loop is hung, take the runtime down and exit."""
+        self._exit_hung(f"runner event loop hung for {_LOOP_DEADLINE_S:.0f}s")
+
+    def _exit_hung(self, why: str) -> typing.NoReturn:
+        """Take the runtime down and exit with the hung code, leaving the unfinished step to a resume."""
         with contextlib.suppress(OSError):
             with self._run_dir.log_path.open("a") as handle:
-                handle.write(f"benchmark: runner event loop hung for {_LOOP_DEADLINE_S:.0f}s, killing arena runtime and exiting {_HUNG_EXIT_CODE}\n")
+                handle.write(f"benchmark: {why}, killing arena runtime and exiting {_HUNG_EXIT_CODE}\n")
         if self._shared is not None:
             with contextlib.suppress(Exception):
                 self._run_dir.fold()
             with contextlib.suppress(OSError):
                 self._run_dir.pid_path.unlink()
+        pids = [proc.pid for proc in self._recorder_procs.values() if proc.returncode is None]
         proc = self._arena_proc
         if proc is not None and proc.poll() is None:
+            pids.append(proc.pid)
+        for pid in pids:
             with contextlib.suppress(ProcessLookupError, OSError):
-                os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+                os.killpg(os.getpgid(pid), signal.SIGTERM)
         os._exit(_HUNG_EXIT_CODE)
 
     def _on_holders(self, msg: HoldRegistry) -> None:
@@ -380,6 +425,7 @@ class _RunnerEnvMixin(_RunnerHost):
         self.event_loop.call_soon_threadsafe(lambda eid=env_id, ep=msg.episode_id: self.event_loop.create_task(self._start_recorder_and_release(eid, ep)))
 
     async def _start_recorder_and_release(self, env_id: int, episode_id: int) -> None:
+        """Hold the sim until the env's recorder confirms an open writer for the episode, repeating the call while its process lives."""
         recorder = self._recorder_clients.get(env_id)
         try:
             if recorder is None:
@@ -387,16 +433,37 @@ class _RunnerEnvMixin(_RunnerHost):
             request = RecordEpisode.Request()
             request.command = RecordEpisode.Request.COMMAND_START
             request.episode_id = episode_id
-            timeout_s = min(10.0 * max(1, self._env_n), _SIM_STALL_S - 10.0)
-            response = await asyncio.wait_for(recorder.call_timeout(request, timeout_sec=timeout_s), timeout=timeout_s + 1.0)
-            if response is None:
-                _log.warning(f"[env {env_id}] recorder start_episode({episode_id}) timed out")
-            else:
-                _log.info(f"[env {env_id}] recorder confirmed start of episode {episode_id}")
-        except Exception as exc:
-            _log.warning(f"[env {env_id}] recorder start_episode({episode_id}) failed: {exc}")
+            budget_s = _SIM_STALL_S - 10.0
+            call_s = min(10.0 * max(1, self._env_n), budget_s)
+            deadline = time.monotonic() + budget_s
+            tracked = env_id in self._recorder_procs
+            while not tracked or self._recorder_alive(env_id):
+                response = None
+                try:
+                    if not tracked or await recorder.ensure(timeout_sec=min(call_s, max(deadline - time.monotonic(), 0.1))):
+                        timeout_s = min(call_s, max(deadline - time.monotonic(), 1.0))
+                        response = await asyncio.wait_for(recorder.call_timeout(request, timeout_sec=timeout_s), timeout=timeout_s + 1.0)
+                    if response is None:
+                        _log.warning(f"[env {env_id}] recorder start_episode({episode_id}) timed out")
+                    elif response.success:
+                        self._recorder_started.setdefault(env_id, set()).add(episode_id)
+                        _log.info(f"[env {env_id}] recorder confirmed start of episode {episode_id}")
+                        return
+                    else:
+                        _log.warning(f"[env {env_id}] recorder refused start_episode({episode_id}): {response.message}")
+                except Exception as exc:
+                    _log.warning(f"[env {env_id}] recorder start_episode({episode_id}) failed: {exc}")
+                if not tracked or self._recorder_clients.get(env_id) is not recorder or self._sim_dead.is_set() or time.monotonic() >= deadline:
+                    break
+                await asyncio.sleep(0.5)
+            if tracked:
+                _log.error(f"[env {env_id}] recorder never confirmed the start of episode {episode_id}, the episode runs unrecorded")
         finally:
             await self._release_recorder_hold(env_id)
+
+    def _recorder_alive(self, env_id: int) -> bool:
+        process = self._recorder_procs.get(env_id)
+        return process is not None and process.returncode is None
 
     async def _acquire_recorder_hold(self, env_id: int) -> None:
         if env_id in self._recorder_held or env_id not in self._recorder_clients or not self._hold_client.client.service_is_ready():
@@ -488,6 +555,7 @@ class _RunnerEnvMixin(_RunnerHost):
         for table in (
             self._tf_namespaces,
             self._triggered_episodes,
+            self._recorder_started,
             self._episode_records,
             self._env_visible_events,
         ):
@@ -550,34 +618,46 @@ class _RunnerEnvMixin(_RunnerHost):
         _log.info(f"[env {env_id}] stage config applied for {step.key} (episode budget {budget:.0f}s sim)")
 
     async def _await_episode_result(self, ac: ActionClientWrapper, goal_handle: ClientGoalHandle, env_id: int) -> RunEpisode.Impl.GetResultService.Response:
-        """Await an episode result with no wall ceiling, raising _SimStalled if the sim clock freezes while no env holds the sim."""
-        result_task = asyncio.ensure_future(
-            self._await_alive(
-                ac.await_result(goal_handle),
-                env_id=env_id,
-                what=f"run_episode result on env {env_id}",
+        """Await an episode result with no wall ceiling, asking again every _RESULT_RETRY_S, raising _SimStalled if the sim clock freezes while no env holds the sim."""
+
+        def request() -> asyncio.Future[RunEpisode.Impl.GetResultService.Response]:
+            return asyncio.ensure_future(
+                self._await_alive(
+                    ac.await_result(goal_handle),
+                    env_id=env_id,
+                    what=f"run_episode result on env {env_id}",
+                )
             )
-        )
+
+        result_tasks = {request()}
+        asked = time.monotonic()
         last_sim = self.sim_time.to_seconds()
         last_move = time.monotonic()
         try:
             while True:
-                done, _ = await asyncio.wait({result_task}, timeout=1.0)
-                if result_task in done:
-                    response = result_task.result()
+                done, _ = await asyncio.wait(result_tasks, timeout=1.0, return_when=asyncio.FIRST_COMPLETED)
+                if done:
+                    response = done.pop().result()
                     assert isinstance(response, RunEpisode.Impl.GetResultService.Response)
                     return response
+                if time.monotonic() - asked >= _RESULT_RETRY_S:
+                    result_tasks.add(request())
+                    asked = time.monotonic()
                 now_sim = self.sim_time.to_seconds()
                 if now_sim > last_sim or self._env_holds:
                     last_sim, last_move = now_sim, time.monotonic()
                     continue
                 if time.monotonic() - last_move >= _SIM_STALL_S:
+                    await self._exit_if_transport_lost(now_sim)
+                    if self.sim_time.to_seconds() > now_sim:
+                        last_sim, last_move = self.sim_time.to_seconds(), time.monotonic()
+                        continue
                     raise _SimStalled(f"sim clock frozen for {_SIM_STALL_S:.0f}s on env {env_id}")
         finally:
-            if not result_task.done():
-                result_task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await asyncio.gather(result_task, return_exceptions=True)
+            for task in result_tasks:
+                task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await asyncio.gather(*result_tasks, return_exceptions=True)
 
     async def _spawn_and_setup_env(self, launch_step: Step, *, inactivity_timeout: float = 120.0) -> tuple[int, str] | None:
         """Spawn one env booting launch_step's world and set up its clients. Tracks active progress (log growth) and only times out if completely stalled."""
@@ -688,18 +768,44 @@ class _RunnerEnvMixin(_RunnerHost):
         return may_retry, False
 
     async def _recover_sim(self, reason: str, generation: int) -> None:
-        """Restart arena_runtime once per sim death; workers that lose the race wait for the new generation."""
+        """Restart arena_runtime once per sim death and fail the steps in flight on it."""
         async with self._sim_recover_lock:
             if self._sim_generation != generation:
                 return
             _log.error(f"sim died ({reason}), restarting arena_runtime")
+            self._mark_sim_dead(reason)
             await self._restart_arena()
             self._sim_generation += 1
 
     async def _watch_arena_proc(self, proc: subprocess.Popen) -> None:
-        """Mark the sim dead the moment the arena launch process exits."""
-        returncode = await asyncio.get_running_loop().run_in_executor(None, proc.wait)
+        """Mark the sim dead the moment the arena launch process exits, watching the runner's own transport meanwhile."""
+        transport = asyncio.create_task(self._watch_transport(), name="runner_transport_watch")
+        try:
+            returncode = await asyncio.get_running_loop().run_in_executor(None, proc.wait)
+        finally:
+            transport.cancel()
         self._mark_sim_dead(f"arena_runtime exited rc={returncode}")
+
+    async def _watch_transport(self) -> None:
+        """Ask a fresh participant whenever the runner's clock has stood for _SIM_STALL_S."""
+        last_sim, last_move = self.sim_time.to_seconds(), time.monotonic()
+        while True:
+            await asyncio.sleep(_TRANSPORT_POLL_S)
+            now_sim = self.sim_time.to_seconds()
+            if now_sim != last_sim:
+                last_sim, last_move = now_sim, time.monotonic()
+            elif time.monotonic() - last_move >= _SIM_STALL_S:
+                await self._exit_if_transport_lost(now_sim)
+                last_move = time.monotonic()
+
+    async def _exit_if_transport_lost(self, runner_sim: float) -> None:
+        """Exit hung when a fresh participant hears the sim's clock past the runner's own, which still stands at `runner_sim` _TRANSPORT_GRACE_S later."""
+        probed = await asyncio.to_thread(_probe_clock, _CLOCK_PROBE_S)
+        if probed is None or probed <= runner_sim:
+            return
+        await asyncio.sleep(_TRANSPORT_GRACE_S)
+        if self.sim_time.to_seconds() == runner_sim:
+            self._exit_hung(f"runner transport lost: its /clock stands at {runner_sim:.3f} s while a fresh participant hears {probed:.3f} s")
 
     def _close_arena_log(self) -> None:
         if self._arena_log_file is not None:
@@ -885,6 +991,7 @@ if typing.TYPE_CHECKING:
         ) -> tuple[int, str] | None: ...
         async def _spend_sim_death(self, reason: str, step_key: str | None) -> tuple[bool, bool]: ...
         async def _start_arena(self) -> None: ...
+        def _recorder_alive(self, env_id: int) -> bool: ...
         def _teardown_env_clients(self, env_id: int) -> None: ...
 
 else:
@@ -920,24 +1027,31 @@ class _RunnerExecMixin(_RunnerExecHost):
             sim_start=sim_start,
         )
 
-    async def _stop_recording(self, env_id: int, episode_id: int, rec: EpisodeRecord) -> None:
+    async def _stop_recording(self, env_id: int, episode_id: int, rec: EpisodeRecord) -> bool:
+        """Close the episode's recording, False when the env's recorder holds no recording of it."""
         recorder = self._recorder_clients.get(env_id)
         if recorder is None:
-            return
+            return True
         state_label = _OUTCOME_LABELS.get(rec.outcome_state, str(rec.outcome_state))
         request = RecordEpisode.Request()
         request.command = RecordEpisode.Request.COMMAND_STOP
         request.episode_id = episode_id
         request.outcome_state = rec.outcome_state
         request.outcome_info = rec.outcome_info
+        response = None
         try:
             response = await recorder.call_timeout(request, timeout_sec=5.0)
             if response is None:
                 _log.warning(f"[env {env_id}] recorder stop_episode({episode_id}) timed out")
-            else:
+            elif response.success:
                 _log.info(f"[env {env_id}] recorder stopped episode {episode_id} ({state_label})")
         except Exception as exc:
             _log.warning(f"[env {env_id}] recorder stop_episode({episode_id}) failed: {exc}")
+        if env_id not in self._recorder_procs:
+            return True
+        if response is not None:
+            return response.success
+        return episode_id in self._recorder_started.get(env_id, ()) and self._recorder_alive(env_id)
 
     def _parent_episode_id(self, step: Step, ep_idx: int, episode_id: int) -> int | None:
         if not step.is_reference:
@@ -1069,7 +1183,7 @@ class _RunnerExecMixin(_RunnerExecHost):
                     await self._release_recorder_hold(env_id)
                     _log.warning(f"[{ep_idx + 1}/{step.episodes}] {step.key} env={env_id} SIM STALLED for {_SIM_STALL_S:.0f}s; cancelling and advancing")
                     try:
-                        await self.await_ros(goal_handle.cancel_goal_async())
+                        await asyncio.wait_for(self.await_ros(goal_handle.cancel_goal_async()), timeout=_CANCEL_SETTLE_S)
                         await asyncio.wait_for(
                             self._await_alive(
                                 ac.await_result(goal_handle),
@@ -1097,6 +1211,9 @@ class _RunnerExecMixin(_RunnerExecHost):
                 ep_ended_wall = time.time()
                 result: RunEpisode.Result = result_obj.result
                 episode_id = result.episode_id
+                if ENV_FAULT in result.info:
+                    _log.error(f"[{ep_idx + 1}/{step.episodes}] {step.key} env={env_id} ENV FAULT: {result.info} -- aborting step")
+                    return _result("failed", StepErrorKind.ENV_FAULT, result.info)
                 if result.state == RunEpisode.Result.FATAL:
                     _log.error(f"[{ep_idx + 1}/{step.episodes}] {step.key} env={env_id} FATAL: {result.info} -- aborting step")
                     return _result(
@@ -1116,6 +1233,19 @@ class _RunnerExecMixin(_RunnerExecHost):
                     _log.warning(f"[{ep_idx + 1}/{step.episodes}] {step.key} env={env_id} no EpisodeRecord for episode_id={episode_id}; counted as lost")
                     _fold_window()
                     continue
+                terminal = rec.outcome_state in (
+                    EpisodeRecord.SUCCESS,
+                    EpisodeRecord.FAILED,
+                    EpisodeRecord.SKIPPED,
+                    EpisodeRecord.FATAL,
+                )
+                if terminal and not await self._stop_recording(env_id, episode_id, rec):
+                    _log.error(f"[{ep_idx + 1}/{step.episodes}] {step.key} env={env_id} NOT RECORDED episode_id={episode_id} -- aborting step")
+                    return _result(
+                        "failed",
+                        StepErrorKind.RECORDER,
+                        f"episode {episode_id} was not recorded",
+                    )
                 episodes_run += 1
                 if rec.outcome_state == EpisodeRecord.FAILED:
                     episodes_failed += 1
@@ -1134,13 +1264,6 @@ class _RunnerExecMixin(_RunnerExecHost):
                         ep_ended_wall - ep_started_wall,
                     )
                 )
-                if rec.outcome_state in (
-                    EpisodeRecord.SUCCESS,
-                    EpisodeRecord.FAILED,
-                    EpisodeRecord.SKIPPED,
-                    EpisodeRecord.FATAL,
-                ):
-                    await self._stop_recording(env_id, episode_id, rec)
                 ep_lockstep = _fold_window(rec)
                 self._append_progress(
                     step,
@@ -1263,6 +1386,7 @@ class _RunnerExecMixin(_RunnerExecHost):
             "-p",
             f"is_reference:={str(step.is_reference).lower()}",
         ]
+        arguments += recorder_args(self._arena_passthrough)
         if step.reference_type:
             arguments += ["-p", f"reference_type:={_yaml_str(step.reference_type)}"]
         arguments += [
@@ -1299,11 +1423,14 @@ class _RunnerExecMixin(_RunnerExecHost):
         if process is None:
             return
         try:
-            os.killpg(os.getpgid(process.pid), signal.SIGINT)
-            await asyncio.wait_for(process.wait(), timeout=2.0)
-        except Exception:
+            os.killpg(process.pid, signal.SIGINT)
+            await asyncio.wait_for(process.wait(), timeout=_RECORDER_CLOSE_S)
+        except ProcessLookupError:
+            _log.warning(f"recorder {process.pid} was already gone before it was stopped (exit code {process.returncode})")
+        except Exception as exc:
+            _log.warning(f"killing recorder {process.pid}, which did not close within {_RECORDER_CLOSE_S:.0f} s of SIGINT: {exc!r}")
             with contextlib.suppress(Exception):
-                os.killpg(os.getpgid(process.pid), signal.SIGKILL)
+                os.killpg(process.pid, signal.SIGKILL)
 
     async def _run_group_queue(
         self,
@@ -1355,6 +1482,7 @@ class _RunnerExecMixin(_RunnerExecHost):
                     else:
                         episode_id_offset = self._run_dir.reserve_episode_ids(step.episodes)
                     recorder_proc = await self._start_recorder(step, env_id, env_ns_root, episode_id_offset)
+                    self._recorder_procs[env_id] = recorder_proc
                 self._update_slot(slot_index, env_id, step, 0, "SETTING_UP")
                 _log.info(f"Starting step {step.key} (env={env_id}, {step.episodes} episodes)")
                 sim_death_reason: str | None = None
@@ -1375,6 +1503,7 @@ class _RunnerExecMixin(_RunnerExecHost):
                 except Exception as exc:
                     step_result = self._failed_result(step, env_id, StepErrorKind.INTERNAL, repr(exc))
                 finally:
+                    self._recorder_procs.pop(env_id, None)
                     await self._stop_recorder(recorder_proc)
                 if step_result.status != "failed" or step_result.error_kind not in _SYSTEMIC:
                     if flush_cb(step_result):
@@ -1404,7 +1533,8 @@ class _RunnerExecMixin(_RunnerExecHost):
                 if keep_alive:
                     _log.info(f"--noexit: keeping env {env_id} alive after last group {rep_step.key}")
                 else:
-                    await self._best_effort_despawn(env_id, 2.0)
+                    task = asyncio.current_task()
+                    await self._best_effort_despawn(env_id, child_grace_s() if task is not None and task.cancelling() else 2.0)
         return False
 
     def _publish_state(self, results: typing.Mapping[str, StepResult], steps_total: int) -> None:
@@ -1564,7 +1694,7 @@ class _RunnerExecMixin(_RunnerExecHost):
                     error_detail=res.error_detail,
                     sim_sec=res.sim_s,
                 )
-            return sum(r.episodes_run for r in results.values()) == 0 and res.status == "failed" and res.error_kind in _SYSTEMIC
+            return sum(r.episodes_run for r in results.values()) == 0 and res.status == "failed" and res.error_kind in _ABORTING
 
         world_maps: list[str | None] = [None] if self._world_swap else list(dict.fromkeys(step.stage.map for step in pending))
         aborted_systemic = False

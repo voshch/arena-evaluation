@@ -197,3 +197,18 @@ def test_triage_breaks_missingness_down_by_metric_and_reason(
         "no_samples",
     }
     assert result.summary.row(0, named=True)["metrics"] == 2
+
+
+def test_triage_counts_the_episodes_each_planner_lost(tmp_path: pathlib.Path) -> None:
+    run = tmp_path / "benchmarks" / "syn_noswap"
+    write_synthetic_benchmark(run, include_swap=False)
+    facts = run / "episodes" / "episode_000" / "metrics" / "fact_episodes.parquet"
+    pl.read_parquet(facts).with_columns(invalid_reason=pl.lit("invalid_episode:simulator_error")).write_parquet(facts)
+
+    result = run_procedure("triage", BenchmarkCatalog.open(run), {"metrics": ["time_to_goal"]})
+
+    groups = result.frame.filter(pl.col("row_kind") == "group")
+    assert groups["excluded_episodes"].sum() == 1
+    assert groups["total_episodes"].sum() == groups["valid_episodes"].sum() + 1 == result.summary.row(0, named=True)["total_episodes"]
+    reasons = result.frame.filter(pl.col("row_kind") == "invalid_reason")
+    assert reasons.select("reason", "episodes").rows() == [("invalid_episode:simulator_error", 1)]

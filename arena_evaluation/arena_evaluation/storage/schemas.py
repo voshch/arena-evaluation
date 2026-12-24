@@ -40,7 +40,7 @@ class RunMetadata(BaseModel):
     integrity: list[str] = Field(default_factory=list)
     recording_started_at: str
     arena_git_sha: str | None = None
-    arena_git_dirty: bool = False
+    arena_git_dirty: bool | None = None
     python_version: str
     ros_distro: str
 
@@ -54,6 +54,13 @@ class RunMetadata(BaseModel):
     pedsim_available: bool | None = None
     human_robots_visible: bool | None = None
     recorded_topics: list[str] | None = None
+    record_topics: str | None = None
+    recording_mode: str | None = None
+    dropped_messages: int | None = None
+    # Why the live tables were given up for the raw recording
+    tables_failure: str | None = None
+    # Received topics that neither the tables nor the sidecar hold
+    unkept_topics: list[str] | None = None
 
     processing_completed_at: str | None = None
     episodes_valid: int | None = None

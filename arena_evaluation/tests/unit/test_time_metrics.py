@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import dataclasses
+
 import polars as pl
+import pytest
 
 from arena_evaluation.processing.metrics.base import NULL_REASON_SUFFIX
 from arena_evaluation.processing.metrics.performance.motion_metrics import (
@@ -57,6 +60,63 @@ def test_a_track_that_never_comes_within_one_metre_of_the_goal_has_no_time_to_go
     assert results[f"time_to_goal{NULL_REASON_SUFFIX}"] == "no_samples"
 
 
+def _mission(*phases: dict, poses: list[list[float] | None]) -> dict:
+    return {"phases": list(phases), "map_poses": poses}
+
+
+_LOOP_XS = [0.0, 1.5, 3.0, 4.5, 3.0, 1.5, 0.0]
+_LOOP_TIMES = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]
+
+
+def test_a_tour_that_ends_where_it_starts_is_timed_at_its_return():
+    episode = _ground_truth_episode(xs=_LOOP_XS, times_s=_LOOP_TIMES, goal=[0.0, 0.0])
+    phases = _mission({"goto": [4.5, 0.0, 0.0]}, {"goto": [0.0, 0.0, 0.0]}, poses=[[4.5, 0.0, 0.0], [0.0, 0.0, 0.0]])
+
+    results = _calculator().calculate(dataclasses.replace(episode, phases=phases, outcome_state=2), {})
+
+    assert results["time_to_goal"] == 6.0
+
+
+def test_a_tour_whose_first_goal_was_missed_has_no_time_to_goal():
+    episode = _ground_truth_episode(xs=_LOOP_XS, times_s=_LOOP_TIMES, goal=[0.0, 0.0])
+    phases = _mission({"goto": [9.0, 0.0, 0.0]}, {"goto": [0.0, 0.0, 0.0]}, poses=[[9.0, 0.0, 0.0], [0.0, 0.0, 0.0]])
+
+    results = _calculator().calculate(dataclasses.replace(episode, phases=phases, outcome_state=2), {})
+
+    assert results["time_to_goal"] is None
+    assert results[f"time_to_goal{NULL_REASON_SUFFIX}"] == "no_samples"
+
+
+def test_an_earlier_goal_counts_as_visited_inside_its_own_tolerance():
+    episode = _ground_truth_episode(xs=_LOOP_XS, times_s=_LOOP_TIMES, goal=[0.0, 0.0])
+    phases = _mission({"goto": [6.4, 0.0, 0.0], "tolerance_radius": 2.0}, {"goto": [0.0, 0.0, 0.0], "tolerance_radius": 3.0}, poses=[[6.4, 0.0, 0.0], [0.0, 0.0, 0.0]])
+
+    results = _calculator().calculate(dataclasses.replace(episode, phases=phases, outcome_state=2), {})
+
+    assert results["time_to_goal"] == 6.0
+
+
+def test_a_search_whose_pose_no_planner_was_sent_to_has_no_time_to_goal():
+    episode = _ground_truth_episode(xs=_LOOP_XS, times_s=_LOOP_TIMES, goal=[0.0, 0.0])
+    phases = _mission({"until": "robot sees caller within 1.0", "goto": "caller", "pose": [0.0, 0.0, 0.0], "dispatch": False}, poses=[[0.0, 0.0, 0.0]])
+
+    results = _calculator().calculate(dataclasses.replace(episode, phases=phases, outcome_state=2), {})
+
+    assert results["time_to_goal"] is None
+    assert results[f"time_to_goal{NULL_REASON_SUFFIX}"] == "not_applicable"
+
+
+@pytest.mark.parametrize(("state", "info"), [(3, "timeout"), (2, "collision"), (5, "")])
+def test_an_episode_the_runtime_failed_has_no_time_to_goal(state: int, info: str):
+    episode = _ground_truth_episode(xs=[0.0, 1.0, 2.0, 3.0], times_s=[1.0, 2.0, 3.0, 4.0], goal=[3.0, 0.0])
+
+    assert _calculator().calculate(dataclasses.replace(episode, outcome_state=2), {})["time_to_goal"] == 2.0
+    results = _calculator().calculate(dataclasses.replace(episode, outcome_state=state, outcome_info=info), {})
+
+    assert results["time_to_goal"] is None
+    assert results[f"time_to_goal{NULL_REASON_SUFFIX}"] == "not_applicable"
+
+
 def test_a_single_sample_episode_has_no_duration_and_no_idling():
     results = _calculator().calculate(_episode([SEC]), {})
 
@@ -67,3 +127,27 @@ def test_the_retired_clock_is_the_t_ns_column_of_the_series_tables():
     """Every 1NF series table already carries the sample clock as ``t_ns``, so ``time`` needs no table of its own."""
     assert "t_ns" in MOTION_SERIES_SCHEMA
     assert "t_ns" in PATH_SERIES_SCHEMA
+
+
+def test_a_goal_without_a_recorded_goal_pose_has_no_time_to_goal():
+    episode = _ground_truth_episode(xs=_LOOP_XS, times_s=_LOOP_TIMES, goal=[])
+    phases = _mission({"goto": [0.0, 0.0, 0.0]}, poses=[[0.0, 0.0, 0.0]])
+
+    results = _calculator().calculate(dataclasses.replace(episode, phases=phases, outcome_state=2), {})
+
+    assert results[f"time_to_goal{NULL_REASON_SUFFIX}"] == "reference_missing"
+
+
+def test_an_episode_without_a_ground_truth_track_has_no_time_to_goal():
+    results = _calculator().calculate(dataclasses.replace(_episode([SEC, 2 * SEC], goal=[1.0, 0.0]), outcome_state=2), {})
+
+    assert results[f"time_to_goal{NULL_REASON_SUFFIX}"] == "topic_missing:robot_tracks"
+
+
+def test_a_goal_no_planner_was_sent_to_is_skipped_on_the_way_to_the_last():
+    episode = _ground_truth_episode(xs=_LOOP_XS, times_s=_LOOP_TIMES, goal=[0.0, 0.0])
+    phases = _mission({"goto": [9.0, 0.0, 0.0], "dispatch": False}, {"goto": [4.5, 0.0, 0.0]}, poses=[[9.0, 0.0, 0.0], [4.5, 0.0, 0.0]])
+
+    results = _calculator().calculate(dataclasses.replace(episode, phases=phases, outcome_state=2), {})
+
+    assert results["time_to_goal"] == 3.0

@@ -94,8 +94,9 @@ def _free_port() -> int:
 BLOCK_VIEW_TOOLS = "import sys; sys.modules['rerun_utils.mcp'] = None; from arena_evaluation.benchmark.cli import main; raise SystemExit(main(sys.argv[1:]))"
 
 
-def _serve(tmp_path: pathlib.Path, launcher: list[str]) -> Iterator[tuple[str, dict[str, str]]]:
+def _serve(tmp_path: pathlib.Path, launcher: list[str], extra_env: dict[str, str] | None = None) -> Iterator[tuple[str, dict[str, str]]]:
     for env in _ros_envs():
+        env |= extra_env or {}
         port = _free_port()
         proc = subprocess.Popen(
             [
@@ -137,6 +138,25 @@ def dashboard_without_view_tools(
 ) -> Iterator[tuple[str, dict[str, str]]]:
     """A dashboard whose process cannot import rerun_utils.mcp."""
     yield from _serve(tmp_path, ["-c", BLOCK_VIEW_TOOLS])
+
+
+STALE_CHECK = """import sys
+print(f"stale interface packages: demo_msgs. Checked for {sys.argv[1:]}.", file=sys.stderr)
+print("Stop any running launch and run 'arena build demo_msgs'.", file=sys.stderr)
+sys.exit(1)
+"""
+
+
+@pytest.fixture
+def dashboard_with_stale_messages(
+    tmp_path: pathlib.Path,
+) -> Iterator[tuple[str, dict[str, str]]]:
+    """A dashboard whose ARENA_DIR holds a stale message check that refuses."""
+    check = tmp_path / "arena" / "_meta" / "arena_cli"
+    check.mkdir(parents=True)
+    (check / "__init__.py").write_text("")
+    (check / "check_interfaces.py").write_text(STALE_CHECK)
+    yield from _serve(tmp_path / "runs", ["-m", "arena_evaluation.benchmark.cli"], {"ARENA_DIR": str(tmp_path / "arena")})
 
 
 def _call(url: str, body: object | None = None, header: bool = True) -> tuple[int, dict]:
@@ -241,6 +261,22 @@ def test_options_seed_and_benchmark_starts_are_checked(dashboard: tuple[str, dic
         {"error": "launch arguments are key:=value, got oops", "hint": None},
     )
     assert forged[0] == 403
+
+
+def test_a_benchmark_start_is_refused_with_the_stale_message_packages(
+    dashboard_with_stale_messages: tuple[str, dict[str, str]],
+    tmp_path: pathlib.Path,
+):
+    base, _ = dashboard_with_stale_messages
+    status, out = _call(f"{base}/api/runs", {"suite": "basic", "contest": "basic", "run_id": "stale"})
+    assert (status, out) == (
+        409,
+        {
+            "error": "stale interface packages: demo_msgs. Checked for ['arena_evaluation'].",
+            "hint": "Stop any running launch and run 'arena build demo_msgs'.",
+        },
+    )
+    assert not (tmp_path / "runs" / ".web").exists()
 
 
 def test_a_benchmark_runner_locks_the_controls(dashboard: tuple[str, dict[str, str]]):

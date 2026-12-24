@@ -254,6 +254,8 @@ class BenchmarkRunner(runner_impl._RunnerEnvMixin, runner_impl._RunnerExecMixin,
         self._env_subs: dict[int, list] = {}
         self._recorder_clients: dict[int, ClientWrapper] = {}
         self._triggered_episodes: dict[int, set[int]] = {}
+        self._recorder_procs: dict[int, asyncio.subprocess.Process] = {}
+        self._recorder_started: dict[int, set[int]] = {}
         self._env_holds = False
         self._sim_dead = asyncio.Event()
         self._sim_dead_reason = ""
@@ -336,6 +338,7 @@ def cli_main(argv: list[str] | None = None) -> int:
                 arena_passthrough["sim"] = simulator
             if physics is not None:
                 arena_passthrough["sim.physics"] = physics
+            arena_passthrough = runner_plan.with_recorded_args(arena_passthrough, manifest)
             runner_plan._warn_config_drift(manifest)
             run_dir.progress.write_comment(f"resumed at {datetime.datetime.now(tz=datetime.UTC).isoformat()}")
         else:
@@ -363,6 +366,7 @@ def cli_main(argv: list[str] | None = None) -> int:
         physics = arena_passthrough["sim.physics"] = arena_passthrough.get("sim.physics") or default_physics(simulator)
         steps = runner_plan._all_steps(contest, suite, scale_episodes)
         problems = runner_plan._scripted_problems(contest, steps, arena_passthrough) if args.resume else runner_plan._preflight_contest(contest, steps, arena_passthrough)
+        problems += runner_plan.recording_problems(arena_passthrough, (step.robot for step in steps))
         if problems:
             for problem in problems:
                 print(f"benchmark: {problem}", file=sys.stderr)
@@ -404,6 +408,7 @@ def cli_main(argv: list[str] | None = None) -> int:
                 cli_args=sys.argv[1:] if argv is None else list(argv),
             )
             run_dir = RunDir.create(root, run_id, manifest, lane=lane)
+            arena_passthrough = runner_plan.with_recorded_args(arena_passthrough, run_dir.manifest)
     except FileNotFoundError as exc:
         print(f"benchmark: config file not found: {exc}", file=sys.stderr)
         return 2

@@ -84,6 +84,7 @@ def test_pedestrians_ingestion_into_arena_peds(tmp_path: pathlib.Path, wire: str
         interaction_type=7,
         gait_phase=0.8,
         gait_cadence=1.6,
+        radius=0.3,
         agent_type="adult",
         gestures=[
             Gesture(
@@ -133,7 +134,7 @@ def test_pedestrians_ingestion_into_arena_peds(tmp_path: pathlib.Path, wire: str
     assert row["gait_phase"] == pytest.approx(0.8)
     assert row["gait_cadence"] == pytest.approx(1.6)
     assert row["agent_type"] == "adult"
-    assert row["radius_m"] is None
+    assert row["radius_m"] == pytest.approx(0.3)
     assert row["desired_speed"] is None
     assert row["policy"] is None
 

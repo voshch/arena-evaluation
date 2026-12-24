@@ -22,6 +22,7 @@ from arena_evaluation.processing.metrics.common.routes import (
 )
 from arena_evaluation.processing.path.static_environment import grid_for_map
 from arena_evaluation.processing.path.theta_star import plan_route
+from arena_evaluation.processing.pose_segments import teleport_free
 from arena_evaluation.storage.registry import MetricScope, define_metric
 from arena_evaluation.storage.schemas import AlignedEpisodeBundle
 
@@ -130,6 +131,7 @@ def _discrete_frechet(path: np.ndarray, reference: np.ndarray) -> float | None:
 
 
 def _path_irregularity(
+    t_ns: np.ndarray,
     pos_x: np.ndarray,
     pos_y: np.ndarray,
     yaw: np.ndarray,
@@ -138,10 +140,11 @@ def _path_irregularity(
     """Heading change beyond the minimum turn to the goal, per metre travelled; None without a usable track."""
     if len(pos_x) < 2 or goal_pt is None:
         return None
-    length_m = float(np.sum(np.sqrt(np.diff(pos_x) ** 2 + np.diff(pos_y) ** 2)))
+    driven_x, driven_y, turned = teleport_free(t_ns, pos_x, pos_y, yaw)
+    length_m = float(np.sum(np.sqrt(np.diff(driven_x) ** 2 + np.diff(driven_y) ** 2)))
     if length_m <= 0.1:
         return None
-    delta_yaw = np.diff(yaw)
+    delta_yaw = np.diff(turned)
     delta_yaw = (delta_yaw + np.pi) % _TWO_PI - np.pi
     target_angle = np.arctan2(goal_pt[1] - pos_y[0], goal_pt[0] - pos_x[0])
     rotation_to_target = (target_angle - yaw[0] + np.pi) % _TWO_PI - np.pi
@@ -222,7 +225,7 @@ class TrajectoryMetricsCalculator(BaseMetricCalculator):
 
         goal_pt = self._goal_point(episode)
         results: dict[str, typing.Any] = {key: None for key in self.output_keys()}
-        results["path_irregularity"] = _path_irregularity(pos_x, pos_y, yaw, goal_pt)
+        results["path_irregularity"] = _path_irregularity(t_ns, pos_x, pos_y, yaw, goal_pt)
         results["topological_complexity"] = _topological_complexity(self.native_ped_frame(episode), pos_x, pos_y, t_ns)
 
         if goal_pt is None:

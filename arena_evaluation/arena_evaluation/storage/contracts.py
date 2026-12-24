@@ -11,6 +11,7 @@ import polars as pl
 import yaml
 
 from arena_evaluation.storage.atomic import staged_temp_path
+from arena_evaluation.storage.attempts import counted_episodes
 from arena_evaluation.storage.exceptions import ContractViolationError
 from arena_evaluation.storage.layout import check_benchmark_layout
 from arena_evaluation.storage.registry.dimensions import DIMENSION_TABLES
@@ -142,14 +143,6 @@ class ContractReport:
                 for violation in self.violations
             ],
         }
-
-
-def _episode_directories(benchmark_dir: pathlib.Path) -> tuple[pathlib.Path, ...]:
-    """The ``episodes/episode_*`` folders of a benchmark, sorted."""
-    episodes = benchmark_dir / "episodes"
-    if not episodes.is_dir():
-        return ()
-    return tuple(sorted(path for path in episodes.glob("episode_*") if path.is_dir()))
 
 
 def _empty(table: type[Table]) -> pl.DataFrame:
@@ -679,7 +672,7 @@ def check_benchmark(
     """Run every publish-time check over the benchmark stored at ``path``, refusing one whose outputs predate the native layout."""
     benchmark_dir = pathlib.Path(path)
     check_benchmark_layout(benchmark_dir)
-    episode_dirs = _episode_directories(benchmark_dir)
+    episode_dirs = counted_episodes(benchmark_dir)
     views = _views(benchmark_dir, episode_dirs, dimensions)
     telemetry_robot_ids = _telemetry_robot_ids(episode_dirs)
     violations = [

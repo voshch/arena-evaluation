@@ -73,9 +73,16 @@ Every wait the runner does on the runtime or an env is raced against three signa
 - `/arena/state/sim` reporting `alive: false` (`_SimDied`, latched `arena_runtime_msgs/SimState`),
 - the `arena_runtime.launch.py` subprocess exiting (`_SimDied`, reason `arena_runtime exited rc=N`).
 
-The runner holds the sim from the episode goal until the env's recorder has confirmed its start. The
+The runner holds the sim from the episode goal until the env's recorder has confirmed its start. It
+waits for the recorder's `start_episode` service and repeats the START call until the recorder answers
+with an open writer, for up to 50 wall seconds while the recorder process lives. The
 hold is released however the episode ends, and a release the runtime does not confirm after three tries
 marks the sim dead.
+
+An episode the recorder holds no recording of fails its step with `error_kind` `recorder` and gets no
+`progress.csv` row: the recorder answers the STOP call with `success: false`, or it never confirmed the
+start and does not answer the STOP call, or its process is gone. `--resume` runs such a step again and
+`--strict` exits 3 on it.
 
 Log-growth watching stays only as the fallback around spawn, for "nothing is dead but nothing moves".
 
@@ -89,8 +96,14 @@ the DDS graph until its lease expires and a request sent there is never answered
 A step interrupted by a sim death is recorded `failed` with `error_kind=sim_dead`, which is
 part of the systemic set. Exactly one worker restarts the runtime per death (an asyncio lock
 plus a generation counter); the others wait for the new generation and then spawn a fresh env.
+A restart for an env that could not be spawned is such a death for the steps in flight on the other
+envs, so no recorder outlives the runtime it was started for.
 
-A cell that ends `failed` with a systemic kind (`sim_dead`, `env_setup`, `robot_setup`) is
+An episode of a robot cut off from its env (no pose, no global plan to its goal, no command from its
+planner, no motion under commands, see [env/README.md](../../../../arena_runtime/arena_runtime/arena_runtime/env/README.md#cut-off-robots))
+fails its step with `error_kind` `env_fault` and gets no `progress.csv` row.
+
+A cell that ends `failed` with a systemic kind (`sim_dead`, `env_setup`, `robot_setup`, `env_fault`) is
 retried up to `--retries` times (default 1, `0` never retries, `-1` retries forever). Every
 retry runs on a fresh env: the current env is despawned, the cell goes back to the head of its
 block queue, and a sim death recovers the runtime first. A retried attempt is not recorded, so
@@ -98,7 +111,7 @@ only a cell's final outcome reaches `progress.csv`, the state file and the progr
 A cell that exhausts its retries is recorded failed and the queue moves on with a fresh env.
 `--max-sim-deaths` (default 3) is the breaker that always stands: that many distinct sim deaths
 abort the run (exit 1) whatever `--retries` allows. A cell that exhausts its retries while no
-episode has run anywhere aborts the run as a setup failure.
+episode has run anywhere aborts the run as a setup failure, unless it failed on an `env_fault`.
 
 A despawn whose service call or registry wait times out marks the sim dead with reason
 `despawn timed out`: that is the inference rule for a hung sim that never raised a flag.
@@ -117,7 +130,9 @@ Episode budgets are sim time, enforced by the task generator through its `task.e
 The runner keeps only a stall guard: while an episode result is pending it samples the sim
 clock once a second and gives up after 60 wall seconds of a frozen clock outside a reset
 (`<env_ns>/state/resetting`), cancelling the goal exactly like the old wall-clock timeout and
-recording `episode_timeout` / `sim stalled 60s` on the step. The cancelled episode still gets its
+recording `episode_timeout` / `sim stalled 60s` on the step. The cancel waits at most 30 s. While
+the result is pending the runner asks for it again every 30 s, so a request lost to a reconnecting
+participant does not hold the step. The cancelled episode still gets its
 `progress.csv` row: its SKIPPED `EpisodeRecord` (`outcome_info='cancelled'`), the same
 `error_kind` and `error_detail`, and the lockstep columns of its window, which name the stall.
 
@@ -126,7 +141,12 @@ episode in sim seconds against wall seconds, so the ratio is the live rtf, and e
 cell reports its wall time and the sim time its episodes consumed.
 
 A watchdog beats the runner's own event loop. After 120 s of no beat it writes one line to
-`runner.log`, SIGTERMs the arena launch process group and exits 4.
+`runner.log`, SIGTERMs the arena launch process group and the recorders' process groups, and
+exits 4. The runner exits the same way with `runner transport lost` when its own `/clock` has
+stood for 60 s while a fresh DDS participant, opened for 10 s, hears the sim's clock past it and
+its own still stands 10 s later: the
+runner's participant no longer receives (a Fast DDS 2.14 deadlock between its event and receive
+threads does that for good), and a resume reruns the unfinished step.
 
 A shutdown that hangs exits at 81 s with a stack dump on stderr.
 
@@ -158,6 +178,15 @@ task parameters changed mid-episode, a failed elevator teleport) is compromised.
 ends in `integrity=[...]`, its `progress.csv` row carries the reasons as a JSON list in the last
 column, `integrity` (`[]` when intact), and the run ends with a `benchmark: compromised episodes`
 table (contestant, compromised count, episodes run) when at least one episode was compromised.
+Processing ranks such an episode out under `invalid_reason` `incomplete_recording`, except for
+the reason `unjudged <total> s in <n> gaps, largest <gap> s`, the sim time the judge's ticks could
+not cover: it ranks the episode out as `unjudged_ticks` only above `UNJUDGED_TOTAL_LIMIT_S` (1 s)
+in total or `UNJUDGED_GAP_LIMIT_S` (0.5 s) in one gap ([validity.py](../processing/validity.py)),
+below both the episode stays rankable and keeps the reason, and except for the reason
+`robot '<name>': planner ticks without inputs: <input> <ticks>, ...`, the ticks a DRL planner ran
+without a sample it was owed, and `lockstep channel unconfirmed: <channel>`, a hard lockstep
+channel whose registration went unanswered, which keep the episode rankable. The triage analysis counts the
+episodes left out per reason.
 A `progress.csv` written under an older header is rewritten under the current columns when a
 runner opens it. The `modes` column holds the selection as a JSON mapping of axis to mode names and
 `params_json` the effective params of the selected modes as a JSON list of `{name, value}` under
@@ -166,7 +195,7 @@ their full names. A file with the older `tm_robots`, `tm_obstacles`, `tm_modules
 robots or obstacles mode `m` becoming `task.<m>.<leaf>`.
 
 Exit codes: `0` ok, `1` systemic abort, `2` config error or crash, `3` lockstep, strict or
-efficacy verdict, `4` runner hung (deadman), `130` interrupted.
+efficacy verdict, `4` runner hung (deadman or transport lost), `130` interrupted.
 
 ## Programmatic Usage
 
@@ -213,7 +242,8 @@ env when a viewport captures (`dashboard_runtime.py`). Control requests are POST
 publishes `/arena/benchmark/state` the page only watches, every control answers 409. The page
 keeps its Activity list in the browser's local storage across reloads. With `--runtime` the runs
 page also starts a benchmark (suite, contest, run id, launch args): `benchmark` detached on the
-server's ROS domain, refused while a runtime or another runner is up there, its console in
+server's ROS domain, refused while a runtime or another runner is up there or a message package
+it needs is stale (the check of `arena evaluation benchmark`), its console in
 `<data_root>/.web/<run_id>.log`.
 `--port 0` binds a free port and prints it, `--exit-on-eof` stops the server when stdin closes.
 
@@ -266,7 +296,7 @@ that path.
 
 ## Run State
 
-`StateFile` manages `.benchmark_state.json` atomically. Each step has status: `ok | partial | failed | skipped | in_progress`. The status tells how completely a step recorded its episodes, not how its planner did: `ok` recorded every episode whatever the outcomes, `partial` lost some (no `EpisodeRecord`, a sim stall), `failed` recorded none or hit an error. Interrupted runs resume with `--resume <run_id>`, which reruns `partial`, `skipped` and `in_progress` steps, and `failed` ones that recorded no episode without an error, or whose error is systemic or a sim stall, or all with `--retry-failed`. A rerun replaces the step's episodes: when progress is deduped or folded, rows written before the step's latest `started_at` move to `superseded_progress.csv`.
+`StateFile` manages `.benchmark_state.json` atomically. Each step has status: `ok | partial | failed | skipped | in_progress`. The status tells how completely a step recorded its episodes, not how its planner did: `ok` recorded every episode whatever the outcomes, `partial` lost some (no `EpisodeRecord`, a sim stall), `failed` recorded none or hit an error. Interrupted runs resume with `--resume <run_id>`, which reruns `partial`, `skipped` and `in_progress` steps, and `failed` ones that recorded no episode without an error, or whose error is systemic or a sim stall, or all with `--retry-failed`. A rerun replaces the step's episodes: when progress is deduped or folded, rows written before the step's latest `started_at` move to `superseded_progress.csv`. The folders of an earlier attempt stay under `episodes/`, but processing and every analysis read leave them out (`storage/attempts.py`), and processing prints their names and the steps left without a recorded episode.
 
 Run ID format: `{YYYYMMDD-HHMMSS}-{suite}-{contest}`, `{YYYYMMDD-HHMMSS}-{lane}-{suite}-{contest}` inside a lane, `{YYYYMMDD-HHMMSS}-{suite}-x{N}` for `--lanes N`.
 

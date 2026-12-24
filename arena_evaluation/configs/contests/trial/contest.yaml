@@ -1,7 +1,7 @@
 name: trial
 mobile:
   driver: nav2
-  local_planner: [dwb, mppi, regulated]
+  controller: [dwb, mppi, regulated]
   inter_planner: [
     navigate_w_replanning_time,
     navigate_w_replanning_distance,

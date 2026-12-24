@@ -23,7 +23,8 @@ if typing.TYPE_CHECKING:
     from arena_evaluation.processing.scoped_evaluator import ScopedFactTables
 
 from arena_evaluation.processing.dimension_rows import episode_dimensions
-from arena_evaluation.processing.mcap_reader import MCAPReader, load_bundles
+from arena_evaluation.processing.env_siblings import env_outliers
+from arena_evaluation.processing.mcap_reader import MCAPReader, load_bundles, recorded_base_frames
 from arena_evaluation.processing.metrics.common.alignment import (
     TRACK_ALIGN_TOLERANCE_NS,
     asof_join,
@@ -37,12 +38,15 @@ from arena_evaluation.processing.metrics.social.interaction_common import (
 from arena_evaluation.processing.outcome import outcome_verdict
 from arena_evaluation.processing.parquet_store import TopicParquetStore
 from arena_evaluation.processing.pose_anchor import pose_frame, resolve_pose_source
+from arena_evaluation.processing.recording_gaps import recording_gaps
 from arena_evaluation.processing.scoped_evaluator import (
     write_fact_tables,
     write_series_tables,
 )
 from arena_evaluation.processing.world_geometry import benchmark_world_geometry
+from arena_evaluation.storage.attempts import superseded_episodes, unrecorded_steps
 from arena_evaluation.storage.contracts import enforce_benchmark_contract
+from arena_evaluation.storage.episode_lock import is_recording
 from arena_evaluation.storage.exceptions import MetricInputError
 from arena_evaluation.storage.folder_manager import FolderManager
 from arena_evaluation.storage.layout import (
@@ -911,24 +915,32 @@ class ProcessingPipeline:
         self.workers = (os.cpu_count() or 1) if (workers is None or workers < 1) else workers
 
     def extract_episode(self, ep: EpisodeDescriptor, force_extract: bool = False) -> dict[str, TopicBundle] | None:
-        """Extract topics from a single episode MCAP into episode_dir/topics/."""
+        """Extract a single episode's recording into episode_dir/topics/, which a parquet recording already holds."""
         episode_dir = pathlib.Path(ep.episode_dir)
         mcap_path = self.folder_manager.mcap_path_for_episode(episode_dir)
         topics_dir = self.folder_manager.extracted_topics_path_for_episode(episode_dir)
 
-        if not mcap_path.exists():
-            _log.warning(f"episode_{ep.episode_id:03d} ({ep.planner}/{ep.stage}): no MCAP found, so it is not extracted")
+        if is_recording(episode_dir):
+            _log.warning(f"episode_{ep.episode_id:03d} ({ep.planner}/{ep.stage}): still being recorded, so it is not extracted")
             return None
-
         if not force_extract and TopicParquetStore.is_current(topics_dir):
             bundles = TopicParquetStore.read(topics_dir)
             if bundles:
                 return bundles
 
+        unclosed = None if mcap_path.exists() else self.folder_manager.unclosed_recording(episode_dir, earlier_attempts=not TopicParquetStore.is_complete(topics_dir))
+        if unclosed is None and not mcap_path.exists():
+            if TopicParquetStore.is_complete(topics_dir):
+                if not TopicParquetStore.is_current(topics_dir):
+                    _log.warning(f"episode_{ep.episode_id:03d} ({ep.planner}/{ep.stage}): tables recorded in an older layout and no raw recording to extract them from again")
+                return TopicParquetStore.read(topics_dir)
+            _log.warning(f"episode_{ep.episode_id:03d} ({ep.planner}/{ep.stage}): no recording found, so it is not extracted")
+            return None
+
         with _phase_context(self.profiler, "extract"):
             if topics_dir.exists():
                 shutil.rmtree(topics_dir)
-            bundles = MCAPReader(mcap_path).read(topics_dir)
+            bundles = MCAPReader(unclosed or mcap_path, unclosed=unclosed is not None).read(topics_dir)
             TopicParquetStore.mark_complete(topics_dir)
             return bundles
 
@@ -1075,7 +1087,7 @@ class ProcessingPipeline:
                 ),
                 "integrity": integrity,
                 "pose_source": pose_source.kind,
-                "pose_frame": pose_frame(bundle.tf, window),
+                "pose_frame": pose_frame(bundle.tf, window, robot_name, recorded_base_frames(pathlib.Path(ep.episode_dir).parent.parent)),
                 "pose_samples": pose_source.samples,
                 "status": _STATUS_EVALUATED,
                 "status_reason": None,
@@ -1117,7 +1129,7 @@ class ProcessingPipeline:
                 metadata,
                 _metadata_robot(metadata),
                 "no_recording",
-                "no MCAP or empty extraction",
+                "no recording or empty extraction",
             )
 
         with _phase_context(self.profiler, "process"):
@@ -1256,6 +1268,10 @@ class ProcessingPipeline:
             check_benchmark_layout(benchmark_dir)
 
         episodes = self.folder_manager.discover_episodes(benchmark_id)
+        if superseded := superseded_episodes(benchmark_dir):
+            print(f"Left out {len(superseded)} episode folders recorded before the attempt of their step that counts: {', '.join(path.name for path in superseded)}")
+        if unrecorded := unrecorded_steps(benchmark_dir):
+            print(f"Missing {len(unrecorded)} steps without a recorded episode: {', '.join(unrecorded)}")
 
         if not episodes:
             print(f"No episodes found for benchmark '{benchmark_id}'")
@@ -1295,5 +1311,9 @@ class ProcessingPipeline:
         benchmark_dir = self.folder_manager.benchmark_dir(benchmark_id)
         enforce_benchmark_contract(benchmark_dir)
         write_benchmark_stamp(benchmark_dir)
+        for outlier in env_outliers(benchmark_dir):
+            print(outlier.describe())
+        for gap in recording_gaps(benchmark_dir):
+            print(gap.describe())
         print(f"Done. {len(episodes)} episodes -> {benchmark_dir}")
         return benchmark_dir

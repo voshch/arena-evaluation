@@ -11,6 +11,7 @@ import numpy as np
 from geometry_msgs.msg import TransformStamped, Twist, TwistStamped
 from nav_msgs.msg import Odometry
 
+from arena_evaluation.processing.pose_segments import teleport_free
 from arena_evaluation.processing.telemetry.messages import (
     NS_PER_SECOND,
     Envelope,
@@ -70,9 +71,18 @@ def is_base_frame(frame: str, base_frames: frozenset[str]) -> bool:
     return frame.strip("/").lower().rpartition("/")[2] in base_frames
 
 
+def _prefixed_legacy_base_frame(frame: str) -> bool:
+    return frame.strip("/").lower().rpartition("/")[2].endswith(tuple(f"_{name}" for name in LEGACY_BASE_FRAMES))
+
+
 def is_ground_truth(parent: str, child: str, base_frames: frozenset[str]) -> bool:
-    """Whether a transform is a map, world, or odom to robot-base pose."""
-    return _named_frame(parent.strip("/").lower(), _GROUND_TRUTH_FRAMES) and is_base_frame(child, base_frames)
+    """Whether a transform carries a robot's ground-truth base pose."""
+    parent_frame = parent.strip("/").lower()
+    if not _named_frame(parent_frame, _GROUND_TRUTH_FRAMES):
+        return False
+    if is_base_frame(child, base_frames):
+        return True
+    return base_frames == LEGACY_BASE_FRAMES and _named_frame(parent_frame, ("odom",)) and _prefixed_legacy_base_frame(child)
 
 
 def _command_twist(envelope: Envelope[Twist | TwistStamped]) -> Twist:
@@ -89,14 +99,13 @@ class KinematicsRecorder:
     def __init__(self, sink: TableSink) -> None:
         self._sink = sink
         self._poses: dict[RobotRef, list[tuple[int, Pose3]]] = defaultdict(list)
-        self._namespaces: dict[RobotRef, str] = {}
         self._odometry: dict[tuple[str, RobotRef], list[_Odometry]] = defaultdict(list)
+        self._commanded: set[RobotRef] = set()
 
     def record_ground_truth(self, envelope: Envelope[TransformStamped], pose: Pose3) -> None:
         if envelope.ref is None:
             raise ValueError("KinematicsRecorder.record_ground_truth requires an envelope with a RobotRef")
         self._poses[envelope.ref].append((envelope.t_ns, pose))
-        self._namespaces[envelope.ref] = envelope.body.child_frame_id.strip("/").rpartition("/")[0]
 
     def record_odometry(self, table: str, envelope: Envelope[Odometry]) -> None:
         if envelope.ref is None:
@@ -115,6 +124,9 @@ class KinematicsRecorder:
         )
 
     def record_command(self, table: str, envelope: Envelope[Twist | TwistStamped]) -> None:
+        if envelope.ref is None:
+            raise ValueError("KinematicsRecorder.record_command requires an envelope with a RobotRef")
+        self._commanded.add(envelope.ref)
         twist = _command_twist(envelope)
         self._sink.append(
             table,
@@ -129,9 +141,10 @@ class KinematicsRecorder:
             ),
         )
 
-    def finalize(self, pedestrians: frozenset[str]) -> None:
-        """Write the tracks and odometry tables, leaving out the ground truth under a pedestrian's frame namespace."""
-        tracks = {ref: _ground_truth_track(samples) for ref, samples in self._poses.items() if self._namespaces[ref] not in pedestrians}
+    def finalize(self, fleet: frozenset[RobotRef]) -> None:
+        """Write the tracks and odometry tables, keeping the ground truth of robots only: the fleet's, any that recorded odometry or commands, and an environment's own base frame."""
+        robots = fleet | {ref for _, ref in self._odometry} | self._commanded | {ref for ref in self._poses if ref.robot_id == ref.env_id}
+        tracks = {ref: _ground_truth_track(samples) for ref, samples in self._poses.items() if ref in robots}
         for ref, track in tracks.items():
             self._write_track(ref, track)
         for (table, ref), samples in self._odometry.items():
@@ -200,7 +213,7 @@ def _ground_truth_track(samples: list[tuple[int, Pose3]]) -> _Track:
     y = np.array([pose.y for pose in poses], dtype=np.float64)
     z = np.array([pose.z for pose in poses], dtype=np.float64)
     yaw = np.array([pose.yaw for pose in poses], dtype=np.float64)
-    vx, vy, vz, omega_z = _gradients(stamps, x, y, z, np.unwrap(yaw))
+    vx, vy, vz, omega_z = _gradients(stamps, *teleport_free(stamps, x, y, z, np.unwrap(yaw)))
     return _Track(stamps, x, y, z, yaw, vx, vy, vz, omega_z)
 
 
@@ -215,8 +228,10 @@ def _gradients(stamps: np.ndarray, *series: np.ndarray) -> list[np.ndarray]:
 def _drift_errors(stamps: np.ndarray, x: np.ndarray, y: np.ndarray, track: _Track) -> list[float]:
     """Distance between odometry and ground-truth displacements, each measured from its first sample."""
     truth = np.clip(np.searchsorted(track.t_ns, stamps, side="right") - 1, 0, len(track.t_ns) - 1)
+    truth_x, truth_y = teleport_free(track.t_ns, track.x, track.y)
+    x, y = teleport_free(stamps, x, y)
     odometry_dx = x - x[0]
     odometry_dy = y - y[0]
-    truth_dx = track.x[truth] - track.x[0]
-    truth_dy = track.y[truth] - track.y[0]
+    truth_dx = truth_x[truth] - truth_x[0]
+    truth_dy = truth_y[truth] - truth_y[0]
     return np.hypot(odometry_dx - truth_dx, odometry_dy - truth_dy).tolist()

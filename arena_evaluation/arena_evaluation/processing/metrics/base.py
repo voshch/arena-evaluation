@@ -11,6 +11,7 @@ import numpy as np
 import polars as pl
 
 from ...storage.registry import Metric, MetricScope
+from ..pose_segments import teleport_free
 from .common.alignment import TRACK_ALIGN_TOLERANCE_NS, asof_values, interpolate_values
 
 if typing.TYPE_CHECKING:
@@ -252,6 +253,7 @@ class BaseMetricCalculator(ABC):
         speed = np.full(n, np.nan)
         if n < 2:
             return speed
+        x, y = teleport_free(t_ns, x, y)
         dt = np.diff(t_ns) / 1e9
         speed[1:] = np.divide(
             np.hypot(np.diff(x), np.diff(y)),
@@ -269,6 +271,7 @@ class BaseMetricCalculator(ABC):
         vy = np.full(n, np.nan)
         if n < 2:
             return vx, vy
+        x, y = teleport_free(t_ns, x, y)
         dt = np.diff(t_ns) / 1e9
         vx[1:] = np.divide(np.diff(x), dt, out=np.full(n - 1, np.nan), where=dt > 0.0)
         vy[1:] = np.divide(np.diff(y), dt, out=np.full(n - 1, np.nan), where=dt > 0.0)

@@ -12,22 +12,31 @@ import pytest
 rclpy = pytest.importorskip("rclpy")
 
 from arena_evaluation.benchmark.config import Contestant, Contest, Suite  # noqa: E402
+from arena_rclpy_mixins.Time import Time  # noqa: E402
 from arena_evaluation.benchmark.runner import (  # noqa: E402
     ARENA_NODE_FQN,
     BenchmarkRunner,
 )
+from arena_evaluation.benchmark.runner_impl import _probe_clock  # noqa: E402
+from arena_evaluation.benchmark.runner_plan import _SimDied  # noqa: E402
 from arena_evaluation.benchmark.state import Manifest, RunDir  # noqa: E402
 from arena_evaluation.benchmark.step import Step, StepErrorKind, StepResult  # noqa: E402
+from arena_evaluation_msgs.srv import RecordEpisode  # noqa: E402
+from arena_runtime.env.stream_watch import EnvFault  # noqa: E402
+from arena_runtime_msgs.action import RunEpisode  # noqa: E402
 from arena_runtime_msgs.msg import (  # noqa: E402
     EnvRecord,
     EnvRegistry,
+    EpisodeRecord,
     HoldEntry,
     HoldRegistry,
     LockstepStatus,
     SimState,
 )
 from arena_runtime_msgs.srv import LifecycleHold, QueueEpisode  # noqa: E402
+from rclpy.action import ActionServer  # noqa: E402
 from rclpy.executors import SingleThreadedExecutor  # noqa: E402
+from rosgraph_msgs.msg import Clock  # noqa: E402
 
 T = typing.TypeVar("T")
 
@@ -394,6 +403,21 @@ def test_spent_sim_death_budget_aborts_without_restarting(tmp_path: pathlib.Path
     assert _drive(tmp_path, body, max_sim_deaths=1) == ((False, True), 1, 0)
 
 
+def test_a_restart_for_a_failed_spawn_ends_the_step_in_flight_on_another_env(tmp_path: pathlib.Path):
+    async def body(runner: BenchmarkRunner) -> None:
+        in_flight = asyncio.ensure_future(runner._await_alive(asyncio.Event().wait(), env_id=0, what="run_episode result on env 0"))
+        await _settle()
+        restart = asyncio.ensure_future(runner._recover_sim("spawn_env failed on a used runtime", runner._sim_generation))
+        try:
+            await asyncio.wait_for(in_flight, timeout=0.8)
+        finally:
+            restart.cancel()
+            await asyncio.gather(restart, return_exceptions=True)
+
+    with pytest.raises(_SimDied, match="spawn_env failed on a used runtime"):
+        _drive(tmp_path, body)
+
+
 def test_group_queue_aborts_when_the_sim_is_dead_before_the_env_spawns(
     tmp_path: pathlib.Path,
 ):
@@ -574,6 +598,146 @@ def test_env_vanishing_before_its_recorder_starts_releases_the_recorder_hold(tmp
     assert (acquired, holds, held, sim_dead) == (1, set(), set(), False)
 
 
+class _EpisodeServer:
+    """An env's run_episode action on its own node, ending every episode FATAL with `info`."""
+
+    def __init__(self, runner: BenchmarkRunner, env_id: int, info: str) -> None:
+        self._info = info
+        self._runtime = _runtime(runner)
+        self._node = rclpy.create_node(f"episodes_{env_id}")
+        self._server = ActionServer(self._node, RunEpisode, f"/arena/env_{env_id}/lifecycle/run_episode", self._run)
+        self._runtime.serve(self._node)
+
+    def _run(self, goal_handle: typing.Any) -> RunEpisode.Result:
+        goal_handle.succeed()
+        return RunEpisode.Result(state=RunEpisode.Result.FATAL, info=self._info)
+
+    def close(self) -> None:
+        self._runtime.stop(self._node)
+        self._server.destroy()
+        self._node.destroy_node()
+
+
+@pytest.mark.parametrize(
+    ("info", "kind"),
+    [(str(EnvFault("robot 'jackal': its pose has not updated for 10 sim s")), StepErrorKind.ENV_FAULT), ("robot launch failed", StepErrorKind.ROBOT_SETUP)],
+)
+def test_a_fatal_episode_fails_its_step_with_the_kind_its_reason_names(tmp_path: pathlib.Path, info: str, kind: StepErrorKind):
+    async def body(runner: BenchmarkRunner) -> StepResult:
+        await _with_env_clients(runner, 3)
+        runner._open_progress(1)
+        runner._on_envs(_registry(3))
+        server = _EpisodeServer(runner, 3, info)
+        try:
+            return await asyncio.wait_for(runner._run_episodes(_step(episodes=2), 3, slot_index=0), 20.0)
+        finally:
+            server.close()
+
+    res = _drive(tmp_path, body)
+
+    assert (res.status, res.error_kind, res.episodes_run) == ("failed", kind, 0)
+    assert info in res.error_detail
+
+
+class _RecorderServer:
+    """An env's recorder service on its own node, answering each call with the next verdict and the last one from then on."""
+
+    def __init__(self, runner: BenchmarkRunner, env_id: int, *verdicts: bool) -> None:
+        self.calls: list[tuple[int, int]] = []
+        self._verdicts = list(verdicts)
+        self._runtime = _runtime(runner)
+        self._node = rclpy.create_node(f"recorder_{env_id}")
+        self._node.create_service(RecordEpisode, f"/arena/env_{env_id}/start_episode", self._on_call)
+        self._runtime.serve(self._node)
+
+    def _on_call(self, request: RecordEpisode.Request, response: RecordEpisode.Response) -> RecordEpisode.Response:
+        self.calls.append((request.command, request.episode_id))
+        response.success = self._verdicts.pop(0) if len(self._verdicts) > 1 else self._verdicts[0]
+        return response
+
+    def close(self) -> None:
+        self._runtime.stop(self._node)
+        self._node.destroy_node()
+
+
+async def _recorder_process(runner: BenchmarkRunner, env_id: int, *, alive: bool) -> asyncio.subprocess.Process:
+    process = await asyncio.create_subprocess_exec("sleep", "120")
+    if not alive:
+        process.kill()
+        await process.wait()
+    runner._recorder_procs[env_id] = process
+    return process
+
+
+_START = RecordEpisode.Request.COMMAND_START
+_STOP = RecordEpisode.Request.COMMAND_STOP
+
+
+@pytest.mark.parametrize(("verdicts", "calls"), [((True,), [(_START, 7)]), ((False, True), [(_START, 7), (_START, 7)])])
+def test_recorder_start_is_repeated_until_a_recorder_that_serves_late_confirms_a_writer(tmp_path: pathlib.Path, verdicts: tuple[bool, ...], calls: list[tuple[int, int]]):
+    async def body(runner: BenchmarkRunner) -> tuple[list[tuple[int, int]], set[int]]:
+        await _with_env_clients(runner, 3)
+        process = await _recorder_process(runner, 3, alive=True)
+        start = asyncio.create_task(runner._start_recorder_and_release(3, 7))
+        await asyncio.sleep(1.5)
+        server = _RecorderServer(runner, 3, *verdicts)
+        try:
+            await asyncio.wait_for(start, 20.0)
+            return server.calls, runner._recorder_started.get(3, set())
+        finally:
+            server.close()
+            process.kill()
+            await process.wait()
+
+    assert _drive(tmp_path, body) == (calls, {7})
+
+
+def test_recorder_start_gives_up_at_once_when_the_recorder_process_is_gone(tmp_path: pathlib.Path):
+    async def body(runner: BenchmarkRunner) -> tuple[float, set[int]]:
+        await _with_env_clients(runner, 3)
+        await _recorder_process(runner, 3, alive=False)
+        began = time.monotonic()
+        await asyncio.wait_for(runner._start_recorder_and_release(3, 7), 30.0)
+        return time.monotonic() - began, runner._recorder_started.get(3, set())
+
+    elapsed, started = _drive(tmp_path, body)
+
+    assert started == set()
+    assert elapsed < 5.0
+
+
+@pytest.mark.parametrize(
+    ("verdict", "started", "alive", "recorded"),
+    [
+        (True, False, True, True),
+        (False, True, True, False),
+        (None, True, True, True),
+        (None, False, True, False),
+        (None, True, False, False),
+    ],
+)
+def test_stop_recording_tells_whether_the_recorder_holds_the_episode(tmp_path: pathlib.Path, verdict: bool | None, started: bool, alive: bool, recorded: bool):
+    async def body(runner: BenchmarkRunner) -> tuple[bool, list[tuple[int, int]]]:
+        await _with_env_clients(runner, 3)
+        process = await _recorder_process(runner, 3, alive=alive)
+        if started:
+            runner._recorder_started[3] = {7}
+        server = None if verdict is None else _RecorderServer(runner, 3, verdict)
+        try:
+            if server is not None:
+                await runner._recorder_clients[3].ensure(timeout_sec=10.0)
+            record = EpisodeRecord(episode_id=7, outcome_state=EpisodeRecord.FAILED, outcome_info="timeout")
+            return await runner._stop_recording(3, 7, record), [] if server is None else server.calls
+        finally:
+            if server is not None:
+                server.close()
+            if alive:
+                process.kill()
+                await process.wait()
+
+    assert _drive(tmp_path, body) == (recorded, [] if verdict is None else [(_STOP, 7)])
+
+
 def _write_after(path: pathlib.Path, lines: list[tuple[float, str, str]]) -> typing.Awaitable[str]:
     async def writer() -> str:
         for delay, mode, text in lines:
@@ -642,3 +806,94 @@ def test_noexit_shutdown_leaves_the_runtime_running(tmp_path: pathlib.Path):
         return alive, runner._sim_dead.is_set(), runner._arena_watch
 
     assert _drive(tmp_path, body, noexit=True) == (True, False, None)
+
+
+class _ClockSource:
+    """Publishes sim time on /clock from its own node until closed, from `seconds` on, `step` further each 50 ms."""
+
+    def __init__(self, seconds: float, step: float = 0.0) -> None:
+        self._node = rclpy.create_node("clock_source")
+        publisher = self._node.create_publisher(Clock, "/clock", 10)
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._publish, args=(publisher, seconds, step), daemon=True)
+        self._thread.start()
+
+    def _publish(self, publisher: typing.Any, seconds: float, step: float) -> None:
+        message = Clock()
+        while not self._stop.wait(0.05):
+            message.clock.sec, message.clock.nanosec = int(seconds), round((seconds % 1) * 1e9)
+            publisher.publish(message)
+            seconds += step
+
+    def close(self) -> None:
+        self._stop.set()
+        self._thread.join()
+        self._node.destroy_node()
+
+
+@pytest.fixture
+def clock_at_42():
+    source = _ClockSource(42.5)
+    yield
+    source.close()
+
+
+@pytest.fixture
+def clock_running():
+    source = _ClockSource(100.0, step=0.05)
+    yield
+    source.close()
+
+
+def test_a_fresh_participant_hears_the_sim_clock(clock_at_42):
+    assert _probe_clock(10.0) == 42.5
+
+
+def test_a_clock_not_past_the_runners_own_is_no_transport_loss(tmp_path: pathlib.Path, clock_at_42):
+    async def body(runner: BenchmarkRunner) -> str:
+        await runner._exit_if_transport_lost(42.5)
+        await runner._exit_if_transport_lost(100.0)
+        return "still running"
+
+    assert _drive(tmp_path, body) == "still running"
+
+
+def test_a_clock_that_moves_on_for_the_runner_too_is_no_transport_loss(tmp_path: pathlib.Path, clock_running):
+    async def body(runner: BenchmarkRunner) -> str:
+        async def tick() -> None:
+            seconds = 50.0
+            while True:
+                runner.note_sim_time(Time.from_float(seconds))
+                seconds += 0.1
+                await asyncio.sleep(0.1)
+
+        ticking = asyncio.create_task(tick())
+        await asyncio.sleep(0.2)
+        try:
+            await runner._exit_if_transport_lost(runner.sim_time.to_seconds())
+        finally:
+            ticking.cancel()
+        return "still running"
+
+    assert _drive(tmp_path, body) == "still running"
+
+
+class _LosesFirstResult:
+    """An action client whose first result request is never answered, as when its reply is lost."""
+
+    def __init__(self) -> None:
+        self.asked = 0
+
+    async def await_result(self, goal_handle: object) -> RunEpisode.Impl.GetResultService.Response:
+        self.asked += 1
+        if self.asked == 1:
+            await asyncio.Event().wait()
+        return RunEpisode.Impl.GetResultService.Response(status=4)
+
+
+def test_a_lost_episode_result_is_asked_for_again(tmp_path: pathlib.Path):
+    async def body(runner: BenchmarkRunner) -> int:
+        response = await asyncio.wait_for(runner._await_episode_result(typing.cast(typing.Any, _LosesFirstResult()), typing.cast(typing.Any, None), 0), timeout=45.0)
+        return response.status
+
+    assert _drive(tmp_path, body) == 4

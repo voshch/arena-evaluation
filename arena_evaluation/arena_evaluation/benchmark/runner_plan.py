@@ -6,6 +6,7 @@ import asyncio
 import collections
 import copy
 import datetime
+import functools
 import hashlib
 import json
 import logging
@@ -22,11 +23,13 @@ from ament_index_python.packages import (
     PackageNotFoundError,
     get_package_share_directory,
 )
+from arena_rclpy_mixins.stop_budget import MARGIN_S, launch_sigterm_timeout, parent_teardown_timeout_s
 from arena_runtime.env.constants import Constants
 from arena_runtime.env.task_layer import (
     TM_AXES,
     TaskLayer,
     TaskModes,
+    declare_mode_schemas,
     encode_modes,
     registered_modes,
     selection_args,
@@ -41,6 +44,9 @@ from rcl_interfaces.msg import Parameter, ParameterType, ParameterValue
 from rclpy.qos import QoSDurabilityPolicy, QoSProfile, QoSReliabilityPolicy
 
 from ..ingestion.metadata import IngestionMetadata
+from ..ingestion.rule_check import check_rules, robot_models
+from ..ingestion.topic_rules import TopicRuleError
+from ..ingestion.topics import parse_recording_mode
 from ..storage.config_layout import CONFIG_KINDS, bundle_config_file
 from ..storage.planner_names import split_planner_name
 from .config import Contest, Contestant, Suite, stage_modes
@@ -57,9 +63,14 @@ SIM_STATE_TOPIC = "/arena/state/sim"
 ARENA_NODE_FQN = "/arena"
 
 _CANCEL_SETTLE_S = 30.0
+_RECORDER_CLOSE_S = 20.0
+_CLOCK_PROBE_S = 10.0
+_TRANSPORT_POLL_S = 5.0
+_TRANSPORT_GRACE_S = 10.0
+_RESULT_RETRY_S = 30.0
 _HOLD_RELEASE_TRIES = 3
 _HEARTBEAT_S = 30.0
-_ARENA_SIGINT_GRACE_S = 15.0
+_ARENA_SIGINT_GRACE_S = float(launch_sigterm_timeout(parent_teardown_timeout_s())) + MARGIN_S
 _ARENA_SIGTERM_GRACE_S = 5.0
 _ARENA_ORPHAN_GRACE_S = 1.0
 _SIM_STALL_S = 60.0
@@ -82,8 +93,9 @@ _LATCHED = QoSProfile(
     reliability=QoSReliabilityPolicy.RELIABLE,
     durability=QoSDurabilityPolicy.TRANSIENT_LOCAL,
 )
-_SYSTEMIC = (StepErrorKind.ENV_SETUP, StepErrorKind.ROBOT_SETUP, StepErrorKind.SIM_DEAD)
-_RETRY_ON_RESUME = (*_SYSTEMIC, StepErrorKind.EPISODE_TIMEOUT)
+_ABORTING = (StepErrorKind.ENV_SETUP, StepErrorKind.ROBOT_SETUP, StepErrorKind.SIM_DEAD)
+_SYSTEMIC = (*_ABORTING, StepErrorKind.ENV_FAULT)
+_RETRY_ON_RESUME = (*_SYSTEMIC, StepErrorKind.EPISODE_TIMEOUT, StepErrorKind.RECORDER)
 _ADAPTER_RESET_FAILED = "adapter reset failed"
 _CAP_KEYS = ("mobile", "arm", "planner")
 _ROBOTS, _OBSTACLES, _ = TM_AXES
@@ -214,6 +226,49 @@ def _yaml_str(value: object) -> str:
     return json.dumps(str(value))
 
 
+def recorder_args(launch_args: typing.Mapping[str, str]) -> list[str]:
+    """The ros-args of the recorder for the `record.*` keys a run sets."""
+    arguments: list[str] = []
+    if mode := launch_args.get("record.mode"):
+        arguments += ["-p", f"record.mode:={_yaml_str(mode)}"]
+    if on_failure := launch_args.get("record.mcap_on_failure"):
+        arguments += ["-p", f"record.mcap_on_failure:={on_failure.lower()}"]
+    if rules := launch_args.get("record.topics"):
+        arguments += ["-p", f"record.topics:={_yaml_str(rules)}"]
+    return arguments
+
+
+def recording_problems(launch_args: typing.Mapping[str, str], robots: typing.Iterable[str]) -> list[str]:
+    """What is wrong with the `record.*` keys of a run, a topic missing from its metrics included."""
+    problems: list[str] = []
+    if mode := launch_args.get("record.mode"):
+        try:
+            parse_recording_mode(mode)
+        except ValueError as error:
+            problems.append(f"record.mode: {error}")
+    if (on_failure := launch_args.get("record.mcap_on_failure", "")).lower() not in ("", "true", "false"):
+        problems.append(f"record.mcap_on_failure: {on_failure!r} is neither true nor false")
+    if rules := launch_args.get("record.topics"):
+        try:
+            checks = [check_rules(rules, robot_models(robot)) for robot in dict.fromkeys(robots)]
+        except TopicRuleError as error:
+            problems.append(f"record.topics: {error}")
+        except RuntimeError as error:
+            problems.append(str(error))
+        else:
+            problems += dict.fromkeys(line for check in checks for line in check.errors + check.missing)
+    return problems
+
+
+def with_recorded_args(launch_args: typing.Mapping[str, str], manifest: Manifest) -> dict[str, str]:
+    """launch_args with the `record.*` keys of the run's manifest in place of its own."""
+    wanted = {key: value for key, value in launch_args.items() if key.startswith("record.")}
+    stored = {key: str(value) for key, value in manifest.launch_args.items() if key.startswith("record.")}
+    if wanted and wanted != stored:
+        _log.warning(f"{wanted} ignored, run {manifest.run_id} records with {stored or 'the defaults'}")
+    return {**{key: value for key, value in launch_args.items() if key not in wanted}, **stored}
+
+
 class _WithSteps(typing.Protocol):
     steps: dict[str, StepResult]
 
@@ -341,11 +396,17 @@ def build_pending(
     return pending
 
 
+def _mobile_controller(mobile: dict[str, object]) -> str | None:
+    """The nav2 controller of a mobile dict, `local_planner` being its deprecated spelling."""
+    value = mobile.get("controller") or mobile.get("local_planner")
+    return str(value) if value else None
+
+
 def resolve_planner_identity(contestant: Contestant) -> tuple[str, str]:
     """Return (local_planner, inter_planner) for a contestant."""
     mobile = (contestant.args or {}).get("mobile")
-    if isinstance(mobile, dict) and mobile.get("local_planner"):
-        return str(mobile["local_planner"]), str(mobile["inter_planner"]) if mobile.get("inter_planner") else "none"
+    if isinstance(mobile, dict) and _mobile_controller(mobile):
+        return str(_mobile_controller(mobile)), str(mobile["inter_planner"]) if mobile.get("inter_planner") else "none"
     return split_planner_name(contestant.name)
 
 
@@ -398,7 +459,7 @@ def _scripted_problems(contest: Contest, steps: typing.Iterable[Step] = (), pass
 
 
 def _preflight_contest(contest: Contest, steps: typing.Iterable[Step] = (), passthrough: typing.Mapping[str, str] | None = None) -> list[str]:
-    """Refuse scripted contestants and check nav2 contestants reference a local_planner/inter_planner that actually exists."""
+    """Refuse scripted contestants and check nav2 contestants reference a controller/inter_planner that actually exists."""
     scripted = _scripted_problems(contest, steps, passthrough)
     if scripted:
         return scripted
@@ -407,7 +468,7 @@ def _preflight_contest(contest: Contest, steps: typing.Iterable[Step] = (), pass
     except PackageNotFoundError:
         return ["arena_robots is not installed, cannot validate nav2 contestants"]
     checks = (
-        ("local_planner", "controllers", "controller_config.yaml"),
+        ("controller", "controllers", "controller_config.yaml"),
         ("inter_planner", "interplanners", "interplanner_config.yaml"),
     )
     problems: list[str] = []
@@ -416,7 +477,7 @@ def _preflight_contest(contest: Contest, steps: typing.Iterable[Step] = (), pass
         if not isinstance(mobile, dict) or mobile.get("driver") != "nav2":
             continue
         for key, subdir, filename in checks:
-            value = mobile.get(key)
+            value = _mobile_controller(mobile) if key == "controller" else mobile.get(key)
             if not value or (key == "inter_planner" and value == "none"):
                 continue
             path = share / subdir / value / filename
@@ -552,19 +613,38 @@ def _walk_dict(d: dict, prefix: str = "") -> list[Parameter]:
     return out
 
 
-def stage_params(stage_config: dict, modes: TaskModes, namespaces: dict[str, dict[str, str]]) -> list[Parameter]:
-    """Route stage.config blocks of the selected modes to Parameter[] under the full names of the mode's namespace."""
+def stage_params(stage_config: dict, modes: TaskModes, namespaces: dict[str, dict[str, str]], declared: typing.Collection[str]) -> list[Parameter]:
+    """Route stage.config blocks of the selected modes to Parameter[] under the full names of the mode's namespace, each leaf to the axes whose mode declares it, to every axis when none does."""
     out: dict[str, Parameter] = {}
-    for axis, names in modes.items():
-        namespace_by_mode = namespaces.get(axis, {})
-        for mode in names:
-            block = (stage_config or {}).get(mode)
-            namespace = namespace_by_mode.get(mode)
-            if namespace is None or not isinstance(block, dict):
-                continue
-            patched = {key: pathlib.Path(value).stem if mode == _SCENARIO_MODE and key == "file" and isinstance(value, str) else value for key, value in block.items()}
-            out.update((param.name, param) for param in _walk_dict(patched, namespace))
+    for mode, block in (stage_config or {}).items():
+        if not isinstance(block, dict):
+            continue
+        patched = {key: pathlib.Path(value).stem if mode == _SCENARIO_MODE and key == "file" and isinstance(value, str) else value for key, value in block.items()}
+        routes = [{param.name.removeprefix(f"{namespace}."): param for param in _walk_dict(patched, namespace)} for axis, names in modes.items() if mode in names and (namespace := namespaces.get(axis, {}).get(mode)) is not None]
+        for leaf in dict.fromkeys(leaf for route in routes for leaf in route):
+            candidates = [route[leaf] for route in routes]
+            owners = [param for param in candidates if param.name in declared] or candidates
+            out.update((param.name, param) for param in owners)
     return list(out.values())
+
+
+@functools.cache
+def declared_mode_params(layer_name: str) -> frozenset[str]:
+    """Every parameter name the mode schemas of a task layer declare."""
+    import rclpy
+    import rclpy.context
+    from arena_rclpy_mixins.ROSParamServer import ROSParamServer
+    from rcl_interfaces.srv import ListParameters
+
+    context = rclpy.context.Context()
+    rclpy.init(args=[], context=context)
+    node = ROSParamServer(f"arena_evaluation_mode_params_{os.getpid()}", context=context, start_parameter_services=False)
+    try:
+        declare_mode_schemas(task_layer(layer_name), node)
+        return frozenset(node.list_parameters([], ListParameters.Request.DEPTH_RECURSIVE).names)
+    finally:
+        node.destroy_node()
+        rclpy.shutdown(context=context)
 
 
 def preload_targets(stages: typing.Iterable[Suite.Stage]) -> dict[str, list[str]]:
@@ -640,7 +720,7 @@ def stage_request(step: Step) -> QueueEpisode.Request:
     request.action = QueueEpisode.Request.MERGE
     request.world = step.stage.map
     request.modes = encode_modes(modes)
-    request.params = list({param.name: param for param in [*stage_params(stage_config, modes, namespaces), *pinned]}.values())
+    request.params = list({param.name: param for param in [*stage_params(stage_config, modes, namespaces, declared_mode_params(task_layer_name(step.task_layer))), *pinned]}.values())
     request.human_params = _human_params(stage_config)
     return request
 

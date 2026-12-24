@@ -16,6 +16,7 @@ from arena_evaluation.processing.metrics.common.alignment import (
     TRACK_ALIGN_TOLERANCE_NS,
     asof_join,
 )
+from arena_evaluation.processing.pose_segments import teleport_free
 from arena_evaluation.storage.registry import MetricScope, define_metric
 from arena_evaluation.storage.registry.series import SeriesCharacterization
 from arena_evaluation.storage.schemas import AlignedEpisodeBundle
@@ -159,6 +160,22 @@ class CharacterizationCalculator(BaseMetricCalculator):
         accel = pl.when(pl.col("phase_kind") == "ramp_down").then(-accel).otherwise(accel)
         return table.with_columns(accel.alias("accel_target")).drop(["duration_s", "ramp_s"])
 
+    def _command_timeout_ns(self) -> int | None:
+        """The robot's recorded command timeout, None when its caps snapshot carries none."""
+        mobile = self.robot_params.mobile
+        timeout_s = None if mobile is None else (mobile.get("planar") or {}).get("timeout")
+        return None if timeout_s is None else round(float(timeout_s) * _NANOSECONDS_PER_SECOND)
+
+    def _held_commands(self, frame: pl.DataFrame, cmd_vel: pl.DataFrame) -> pl.DataFrame:
+        """Command columns holding each command until the next one or the robot's command timeout."""
+        timeout_ns = self._command_timeout_ns()
+        if timeout_ns is None:
+            logger.warning("characterization: no command timeout in the caps snapshot, command columns keep the track alignment tolerance")
+            return frame
+        columns = ["linear_x", "linear_y", "angular_z"]
+        commands = cmd_vel.select("t_ns", *(pl.col(c).cast(pl.Float64) for c in columns)).sort("t_ns")
+        return asof_join(frame.drop(columns, strict=False).sort("t_ns"), commands, tolerance_ns=timeout_ns)
+
     def _attach_phases(self, episode: AlignedEpisodeBundle) -> tuple[pl.DataFrame, float | None]:
         """Aligned frame with phase labels/targets attached, and the fraction of samples the schedule recognised, None without phase markers."""
         out = episode.data
@@ -182,6 +199,8 @@ class CharacterizationCalculator(BaseMetricCalculator):
 
         # Fallback classification for unmarked samples (markers never recorded).
         has_cmd_vel = "robot_cmd_vel" in topics
+        if has_cmd_vel:
+            out = self._held_commands(out, topics["robot_cmd_vel"])
 
         def optional_command(column: str) -> pl.Expr:
             return pl.col(column).cast(pl.Float64) if has_cmd_vel else pl.lit(None, dtype=pl.Float64)
@@ -229,7 +248,7 @@ class CharacterizationCalculator(BaseMetricCalculator):
         return out, phase_coverage
 
     def _ground_truth_xy(self, episode: AlignedEpisodeBundle, sample_times_ns: pl.Series) -> tuple[pl.Series, pl.Series]:
-        """Map-frame ground-truth x/y at ``sample_times_ns`` from the native /tf robot_tracks table, nulls without ground truth."""
+        """Ground-truth x/y at ``sample_times_ns`` from the native /tf robot_tracks table without teleport steps, nulls without ground truth."""
         empty = pl.Series("_gt_x", [None] * len(sample_times_ns), dtype=pl.Float64)
         tracks = self.native_topics(episode).get("robot_tracks")
         if tracks is None or tracks.is_empty():
@@ -247,6 +266,8 @@ class CharacterizationCalculator(BaseMetricCalculator):
             .drop_nulls()
             .sort("t_ns")
         )
+        driven_x, driven_y = teleport_free(*(reference[name].to_numpy() for name in ("t_ns", "_gt_x", "_gt_y")))
+        reference = reference.with_columns(_gt_x=pl.Series(driven_x), _gt_y=pl.Series(driven_y))
         query = pl.DataFrame({"t_ns": sample_times_ns.cast(pl.Int64)})
         joined = asof_join(query, reference, tolerance_ns=TRACK_ALIGN_TOLERANCE_NS)
         return joined["_gt_x"], joined["_gt_y"]

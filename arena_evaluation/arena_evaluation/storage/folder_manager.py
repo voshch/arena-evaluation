@@ -3,12 +3,18 @@ from __future__ import annotations
 import os
 import pathlib
 from collections.abc import Callable, Mapping
+from typing import Final
 
 from ament_index_python.packages import get_package_share_directory
 
+from .attempts import counted_episodes
 from .data_root import benchmarks_root
 from .manifest import MetadataWriter
 from .schemas import EpisodeDescriptor
+
+TOPICS_DIR: Final[str] = "topics"
+SIDECAR_DIR: Final[str] = "sidecar"
+SPOOL_SUFFIX: Final[str] = ".pending"
 
 
 class FolderManager:
@@ -47,13 +53,9 @@ class FolderManager:
         return self._safe_resolve(self.episodes_dir(benchmark_id) / f"episode_{episode_id:03d}")
 
     def discover_episodes(self, benchmark_id: str) -> list[EpisodeDescriptor]:
-        """Discover valid episode directories and their metadata."""
-        eps_dir = self.episodes_dir(benchmark_id)
-        if not eps_dir.exists() or not eps_dir.is_dir():
-            return []
-
+        """Discover valid episode directories and their metadata, without a step's earlier attempts."""
         episodes: list[EpisodeDescriptor] = []
-        for ep_dir in sorted(eps_dir.iterdir()):
+        for ep_dir in counted_episodes(self.benchmark_dir(benchmark_id)):
             ep = self.describe_episode(ep_dir, benchmark_id)
             if ep is not None:
                 episodes.append(ep)
@@ -87,6 +89,15 @@ class FolderManager:
             reference_type=meta.reference_type,
         )
 
+    def unclosed_recording(self, episode_dir: pathlib.Path, *, earlier_attempts: bool = True) -> pathlib.Path | None:
+        """The bag directory a killed recorder left in the episode, None when there is none with a recording."""
+        name = episode_dir.name
+        candidates = [episode_dir / f"{name}{SPOOL_SUFFIX}", episode_dir / name]
+        if earlier_attempts:
+            candidates += sorted(episode_dir.glob(f"{name}*_unclosed_*"), reverse=True)
+        found = next((path for path in candidates if any(mcap.stat().st_size > 0 for mcap in path.glob("*.mcap"))), None)
+        return None if found is None else self._safe_resolve(found)
+
     def mcap_path_for_episode(self, episode_dir: pathlib.Path) -> pathlib.Path:
         """Get MCAP file path for an episode directory."""
         canonical = episode_dir / f"{episode_dir.name}.mcap"
@@ -99,4 +110,4 @@ class FolderManager:
 
     def extracted_topics_path_for_episode(self, episode_dir: pathlib.Path) -> pathlib.Path:
         """Return topics directory for an episode."""
-        return self._safe_resolve(episode_dir / "topics")
+        return self._safe_resolve(episode_dir / TOPICS_DIR)

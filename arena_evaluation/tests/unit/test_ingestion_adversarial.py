@@ -3,6 +3,7 @@ import threading
 import pytest
 import rclpy
 from mcap.reader import make_reader
+from rclpy.parameter import Parameter
 from rosgraph_msgs.msg import Clock
 from arena_runtime_msgs.msg import EpisodeRecord
 
@@ -13,7 +14,7 @@ from arena_evaluation.ingestion.recorder import DataRecorderNode
 def recorder_node(tmp_path):
     if not rclpy.ok():
         rclpy.init()
-    node = DataRecorderNode()
+    node = DataRecorderNode(parameter_overrides=[Parameter("record.mode", value="mcap")])
     node.episodes_root = tmp_path / "episodes"
     node.episodes_root.mkdir(parents=True, exist_ok=True)
     yield node
@@ -38,7 +39,7 @@ def test_backward_time_jump(recorder_node):
     recorder_node.clock_callback(clock_msg)
 
     recorder_node._register_topic("/test_topic", Clock)
-    cb = recorder_node._create_throttled_callback("/test_topic")
+    cb = recorder_node._create_throttled_callback("/test_topic", Clock)
 
     cb(Clock())
 

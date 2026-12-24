@@ -117,12 +117,12 @@ def test_preflight_rejects_a_nav2_contestant_with_an_unknown_planner(tmp_path: p
                 "--suite",
                 SUITE,
                 "--contest",
-                "[{name: bad, mobile: {driver: nav2, local_planner: nope_planner}}]",
+                "[{name: bad, mobile: {driver: nav2, controller: nope_planner}}]",
             ]
         )
         == 2
     )
-    assert "benchmark: bad: local_planner 'nope_planner' has no " in capsys.readouterr().err
+    assert "benchmark: bad: controller 'nope_planner' has no " in capsys.readouterr().err
 
 
 def test_duplicate_stage_names_are_reported_as_a_config_error(tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]):

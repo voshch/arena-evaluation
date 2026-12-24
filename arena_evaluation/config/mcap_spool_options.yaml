@@ -1,0 +1,4 @@
+compression: "Zstd"
+compressionLevel: "Fast"
+noChunking: false
+chunkSize: 131072 # a killed recorder loses the chunk it was filling

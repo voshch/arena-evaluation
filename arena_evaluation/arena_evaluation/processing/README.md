@@ -29,13 +29,15 @@ Runs recorded before the native layout are converted once by `arena evaluation m
 | `metrics/` | Layer 2: metric calculators, see [metrics/README.md](metrics/README.md) |
 | `acoustics/`, `path/` | Layer 2: the acoustic propagation solver with its door geometry, and the reference path solver |
 | `pose_segments.py` | Layer 2: teleport detection on a recorded pose track |
+| `env_siblings.py` | `env_outliers`: after a benchmark is processed, the pipeline names every env whose success rate a two-sided Fisher exact test at p < 0.01 separates from its sibling envs of the same contestant, with its recorded `map` to `<env>/map` offset |
+| `recording_gaps.py` | `recording_gaps`: after a benchmark is processed, the pipeline warns of every episode whose robot pose, collision, scan or pedestrian stream has no sample for more than 1 s of sim time, with the stream and the length of its longest gap; the episode keeps its metrics |
 
 ---
 
 ## Extraction
 
 - `extract_benchmark` discovers the episodes of a benchmark, extracts each one (in worker processes when `workers` is above 1), then writes the dimensions once at the benchmark root.
-- `extract_episode` skips an episode whose MCAP is missing, with a warning. A current `topics/` cache is reused unless `force_extract` is set; otherwise `topics/` is rebuilt from the MCAP and marked complete.
+- `extract_episode` reuses a current `topics/` unless `force_extract` is set, otherwise it rebuilds `topics/` from the MCAP, or from the bag a killed recorder left unclosed, and marks it complete. An episode recorded in `parquet` or `hybrid` mode has no MCAP: its `topics/` is the recording and is read as it is, also with `force_extract`. An episode with neither is skipped with a warning.
 - `extract_run_dir` extracts one `episode_NNN` folder and writes no dimensions.
 
 ## Dimensions
@@ -66,7 +68,7 @@ The native tables are declared once in `storage/registry/telemetry.py`; this fol
 - episode and world: `episode_lifecycle`, `episode_integrity`, `world_semantics`
 - transforms: `tf`, `tf_static`
 
-`robot_tracks` comes from the map, world or odom to base-frame transforms. A base frame under a recorded pedestrian's name (`<ped_name>/base_link`, which the human simulator broadcasts) belongs to that pedestrian and gets no track. A base frame that names no environment is skipped with one warning per frame and episode.
+`robot_tracks` comes from the map, world or odom to base-frame transforms. The base frames are the `body.base_frame` entries of the run's caps snapshots (for a run recorded without any, `base_link` and `base_footprint`, and under an odom parent also `<prefix>_base_link` and `<prefix>_base_footprint`), for an `episodes/episode_NNN` recording those of the run that holds it. Only a robot gets a track: one the fleet snapshot names, one that recorded odometry or commands, or the base frame of an environment itself (`env_0/base_link`). The base frames the human simulator broadcasts for its pedestrians (`<ped_name>/base_link`) get none, also when no recorded pedestrian message names that pedestrian yet. A base frame that names no environment is skipped with one warning per frame and episode.
 
 Positions in the shared `map` frame are moved into the environment's frame by the `map -> env_<n>/map` transform in effect at each row's time. A row before the first transform uses the first one, so a world swap during a recording is handled row by row. Before that, a robot's odometry, and its ground truth when it hangs from the robot's odom frame, move into the `map` frame by the `map -> <robot>/odom` translation in effect at each row's time, which a stacked world shifts by the level the robot stands on. A rotated odom or environment frame is refused, as is a robot whose ground truth hangs from both its odom frame and the map frame while its `map -> odom` is not the identity. A recorded message whose bytes are corrupt, or whose schema cannot be decoded, is skipped; an undecodable schema logs one warning per topic.
 

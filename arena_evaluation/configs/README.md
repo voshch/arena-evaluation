@@ -97,7 +97,7 @@ extension has the extension stripped before it is sent (`4.json` and `4` are equ
 | `modes` | mapping | Axis to mode name, one entry per axis of the suite's task runtime (task_generator: `robots`, `obstacles`, `modules`). Names are strings, checked by the runtime's `validate_modes` (case-insensitive, stored in the runtime's spelling). `modules` takes a comma-separated list, a single-mode axis (`robots`, `obstacles`) exactly one name. An axis left out is sent empty. The parse and `evaluation_validate_suite` fail with the validator's message for an unknown axis or name and for a single-mode axis without exactly one name |
 | `tm_<axis>` | string | Legacy spelling of one `modes` entry (`tm_robots`, `tm_obstacles`), accepted unchanged for runner compatibility and **deprecated** (to be removed with the old manifests). Setting an axis in both forms fails the parse |
 | `episodes` | int | Episode count (scaled by the `--scale-episodes` CLI flag, default 1.0) |
-| `config` | dict | Per-mode params. Top-level keys must name a mode the stage selects (e.g. `scenario`, `random`). Inner leaves map to `<mode namespace>.<leaf>` via QueueEpisode, the namespace being the mode's entry in the runtime's `mode_namespaces()` (see [task_generator/tasks/obstacles/README.md](../../../../task_generator/task_generator/tasks/obstacles/README.md)). A block named after a human backend namespace (`humansim`) goes out as `QueueEpisode.human_params` under that prefix in every task mode, and its keys match the `humansim.*` launch args. Only the backend that owns the namespace applies it, so the suite runs unchanged under another `human:=`. A `human` block is reserved and fails the stage. A value stays set on a reused env until a later stage overwrites it |
+| `config` | dict | Per-mode params. Top-level keys must name a mode the stage selects (e.g. `scenario`, `random`). Inner leaves map to `<mode namespace>.<leaf>` via QueueEpisode, the namespace being the mode's entry in the runtime's `mode_namespaces()` (see [task_generator/tasks/obstacles/README.md](../../../../task_generator/task_generator/tasks/obstacles/README.md)). When two axes select modes of one name (`random` on `robots` and `obstacles`), each leaf goes to the axis whose mode declares it, and a leaf neither declares goes to both, where the env warns that it is not declared. A block named after a human backend namespace (`humansim`) goes out as `QueueEpisode.human_params` under that prefix in every task mode, and its keys match the `humansim.*` launch args. Only the backend that owns the namespace applies it, so the suite runs unchanged under another `human:=`. A `human` block is reserved and fails the stage. A value stays set on a reused env until a later stage overwrites it |
 | `seed` | int | Auto-derived from a SHA-1 hash of the stage fields (excluding `config`), the modes hashed under their `tm_<axis>` keys; can be set explicitly |
 | `timeout` | string | Per-episode budget in **sim** seconds, e.g. `300s`/`5m`. The runner pushes it to the env's task generator as its `task.episode.timeout` parameter before every step, so the episode ends FAILED with `outcome_info='timeout'`. Processing reads it back from `manifest.yaml` as the TIMEOUT threshold of `collision_metrics` and the `search_metrics` budget. Defaults to 60s if absent |
 | `timeout_peds` | string | Same budget for the `unhindered_peds` reference step of this stage (see `references` below). Defaults to `timeout` if absent |
@@ -124,9 +124,9 @@ not resumable by name. Quote the literal so the shell passes it as one argument:
 # simplest: name only, robot comes up with the sim's default mobile adapter and planners
 arena evaluation benchmark --suite basic --contest '[{name: default}]'
 arena evaluation benchmark --suite basic \
-  --contest '[{name: dwb, mobile: {driver: nav2, local_planner: dwb, inter_planner: navigate_w_replanning_time}}]'
+  --contest '[{name: dwb, mobile: {driver: nav2, controller: dwb, inter_planner: navigate_w_replanning_time}}]'
 # sweep form works too
-arena evaluation benchmark --suite basic --contest '{mobile: {driver: nav2, local_planner: [teb, dwa]}}'
+arena evaluation benchmark --suite basic --contest '{mobile: {driver: nav2, controller: [teb, dwa]}}'
 ```
 
 The robot model is a stage field, not a contestant field. `robot` (like `world`, `sim` and
@@ -240,7 +240,7 @@ their inference time.
 `arena planners test <planner...|--all>` runs one short crowded stage per
 contestant with `lockstep: true` (`lockstep.paused: false`, headless). The
 runner always watches `/arena/state/lockstep` and records, per episode and per
-step, the stall count, the longest stall, the mean measured rtf, the
+step, the stall count, the longest stall, the rtf (sim time over wall time from the reset on), the
 `nav/`/`planner/` beat channels registered, the gated ticks, and the beat
 heartbeats received against the ticks those beats were due on
 (`lockstep_stalls`, `lockstep_max_stall_s`, `lockstep_rtf`,
@@ -260,7 +260,7 @@ goal, since nav2 beats only while it drives the robot.
 Suite and contest are both built inline by the `arena` CLI
 (`arena_cli/features/planners.py`), so nothing here defines them: bridge planners become
 `{mobile: {driver: drl, planner: <name>}}` contestants, anything else a nav2
-`local_planner`, and the benchmark runs with `--lockstep-verdict`. Extra
+`controller`, and the benchmark runs with `--lockstep-verdict`. Extra
 `key:=value` tokens pass through (`sim:=isaac`, `lockstep.rtf:=5`).
 
 ## Contest files
@@ -276,11 +276,13 @@ accepts a bare scalar value as shorthand for `robot.planner:=<value>`:
 ```yaml
 mobile:
   driver: nav2
-  local_planner: teb
+  controller: teb
   inter_planner: polite
 ```
 
-This produces launch args: `robot.mobile:=nav2 robot.mobile.local_planner:=teb robot.mobile.inter_planner:=polite`
+This produces launch args: `robot.mobile:=nav2 robot.mobile.controller:=teb robot.mobile.inter_planner:=polite`
+
+`local_planner` is the deprecated spelling of `controller` and `global_planner` of the nav2 `planner`. The recorded column stays `local_planner`.
 
 There are two forms: **list** and **sweep**.
 
@@ -293,7 +295,7 @@ become `args` forwarded to `Robot.parse` via the `SpawnRobot` service.
 - name: teb-polite
   mobile:
     driver: nav2
-    local_planner: teb
+    controller: teb
     inter_planner: polite
 - name: dwa-rl
   mobile:
@@ -310,7 +312,7 @@ name: basic
 mobile:
   driver: nav2
   inter_planner: bypass
-  local_planner: [teb, dwa, rosnav]
+  controller: [teb, dwa, rosnav]
 ```
 
 Produces: `basic-teb`, `basic-dwa`, `basic-rosnav`.
@@ -318,8 +320,8 @@ Produces: `basic-teb`, `basic-dwa`, `basic-rosnav`.
 ### Inline Contest (CLI)
 
 ```bash
-arena evaluation benchmark --suite basic --contest '[{name: teb, mobile: {driver: nav2, local_planner: teb}}]'
-arena evaluation benchmark --suite basic --contest '{mobile: {driver: nav2, local_planner: [teb, dwa]}}'
+arena evaluation benchmark --suite basic --contest '[{name: teb, mobile: {driver: nav2, controller: teb}}]'
+arena evaluation benchmark --suite basic --contest '{mobile: {driver: nav2, controller: [teb, dwa]}}'
 ```
 
 The old flat dot-notation format is still accepted in both list and sweep forms:
@@ -327,11 +329,11 @@ The old flat dot-notation format is still accepted in both list and sweep forms:
 ```yaml
 # Old flat list form - still works
 - name: teb
-  mobile.local_planner: teb
+  mobile.controller: teb
   mobile.inter_planner: bypass
 
 # Old flat sweep form - still works
-mobile.local_planner: [teb, dwa]
+mobile.controller: [teb, dwa]
 mobile.inter_planner: bypass
 ```
 
@@ -368,7 +370,7 @@ set both here and in `parts` is an error.
 - name: rpp-capped
   mobile:
     driver: nav2
-    local_planner: regulated_pure_pursuit
+    controller: regulated_pure_pursuit
     velocity_limits:
       linear: '*0.25'
       angular: '*0.375'

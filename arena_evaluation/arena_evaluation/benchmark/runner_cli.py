@@ -54,7 +54,7 @@ _OPTIONS: tuple[tuple[tuple[str, ...], _OptionKwargs], ...] = (
         {
             "type": int,
             "default": 1,
-            "help": "Retries per cell after a systemic failure (sim death, env or robot setup), each on a fresh env. -1 retries forever, 0 never retries. Retried attempts are not recorded.",
+            "help": "Retries per cell after a systemic failure (sim death, env or robot setup, env fault), each on a fresh env. -1 retries forever, 0 never retries. Retried attempts are not recorded.",
         },
     ),
     (
