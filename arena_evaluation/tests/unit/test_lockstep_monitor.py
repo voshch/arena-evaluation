@@ -20,7 +20,7 @@ def _status(
     *,
     active: bool = True,
     waiting: tuple[str, ...] = (),
-    rtf: float = 0.0,
+    tick_s: float = 0.0,
     channels: tuple[str, ...] = ("nav/jackal", "engine"),
     ticks: int = 0,
     counts: tuple[tuple[str, str, int, int], ...] = (),
@@ -35,7 +35,7 @@ def _status(
     return SimpleNamespace(
         active=active,
         waiting_on=list(waiting),
-        measured_rtf=rtf,
+        tick=SimpleNamespace(sec=int(tick_s), nanosec=round((tick_s - int(tick_s)) * 1e9)),
         registrations=regs,
         gated_ticks=ticks,
         counts=[SimpleNamespace(name=n, topic=t, due=d, received=r) for n, t, d, r in counts],
@@ -75,7 +75,7 @@ def test_stall_accounting_includes_report_lag() -> None:
     m.open("ep0", 0.0)
     m.observe(_status(waiting=("nav/jackal",)), 10.0)
     m.observe(_status(waiting=("nav/jackal",)), 20.0)
-    m.observe(_status(rtf=2.0), 13.0 + 10.0)
+    m.observe(_status(), 13.0 + 10.0)
     m.observe(_status(waiting=("engine",)), 30.0)
     m.observe(_status(), 31.0)
     s = m.close("ep0", 40.0)
@@ -99,7 +99,7 @@ def test_window_opened_mid_stall_inherits_it_and_open_stall_closes_with_window()
 def test_no_beat_fails_and_inactive_is_not_a_verdict() -> None:
     m = LockstepMonitor()
     m.open("a", 0.0)
-    m.observe(_status(channels=("engine",), rtf=1.0), 1.0)
+    m.observe(_status(channels=("engine",)), 1.0)
     assert m.close("a", 2.0).verdict == "fail"
     idle = LockstepMonitor()
     idle.open("b", 0.0)
@@ -145,10 +145,47 @@ def test_stall_just_under_threshold_passes() -> None:
     m.open("a", 0.0)
     m.observe(_status(waiting=("nav/jackal",)), 1.0)
     m.observe(
-        _status(rtf=1.0, ticks=5, counts=_nav_counts(5)),
+        _status(ticks=5, counts=_nav_counts(5)),
         1.0 + STALL_FAIL_S - STALL_REPORT_LAG_S - 0.1,
     )
     assert m.close("a", 10.0).verdict == "pass"
+
+
+def test_rtf_is_sim_time_over_wall_time_and_merges_as_totals() -> None:
+    m = LockstepMonitor()
+    m.observe(_status(tick_s=4.0), 0.0)
+    m.open("fast", 0.0)
+    for k in range(1, 11):
+        m.observe(_status(tick_s=4.0 + k), float(k))
+    fast = m.close("fast", 10.0)
+    m.open("slow", 10.0)
+    for k in range(1, 11):
+        m.observe(_status(tick_s=14.0 + k), 10.0 + 9.0 * k)
+    m.observe(_status(tick_s=0.0), 101.0)
+    slow = m.close("slow", 110.0)
+    assert (fast.sim_s, fast.wall_s, fast.rtf) == pytest.approx((10.0, 10.0, 1.0))
+    assert (slow.sim_s, slow.wall_s, slow.rtf) == pytest.approx((10.0, 100.0, 0.1))
+    assert fast.merge(slow).rtf == pytest.approx(20.0 / 110.0)
+    assert slow.merge(fast).merge(fast).rtf == pytest.approx(30.0 / 120.0)
+
+
+def test_a_status_without_a_tick_neither_counts_sim_time_nor_moves_the_window_base() -> None:
+    m = LockstepMonitor()
+    m.observe(_status(tick_s=40.0), 0.0)
+    m.observe(_status(active=False), 0.5)
+    m.open("ep", 1.0)
+    m.observe(_status(), 1.5)
+    for k in range(1, 11):
+        m.observe(_status(tick_s=40.0 + k), 1.0 + k)
+        m.observe(_status(), 1.2 + k)
+    s = m.close("ep", 11.0)
+    assert (s.sim_s, s.wall_s) == pytest.approx((10.0, 10.0))
+
+
+def test_a_summary_recorded_without_times_merges_by_mean() -> None:
+    legacy = LockstepSummary.from_dict({"active": True, "rtf": 0.5})
+    timed = LockstepSummary(active=True, rtf=1.0, sim_s=10.0, wall_s=10.0)
+    assert legacy.merge(timed).rtf == pytest.approx(0.75)
 
 
 def test_merge_and_roundtrip() -> None:
@@ -158,6 +195,8 @@ def test_merge_and_roundtrip() -> None:
         stall_s=2.0,
         max_stall_s=2.0,
         rtf=2.0,
+        sim_s=20.0,
+        wall_s=10.0,
         channels=("nav/jackal",),
         stalled_on=("nav/jackal",),
         ticks=10,
@@ -170,13 +209,15 @@ def test_merge_and_roundtrip() -> None:
         stall_s=0.0,
         max_stall_s=0.0,
         rtf=4.0,
+        sim_s=40.0,
+        wall_s=10.0,
         channels=("engine",),
         ticks=5,
         beats=5,
         beats_due=5,
     )
     merged = a.merge(b)
-    assert merged.stalls == 1 and merged.max_stall_s == 2.0 and merged.rtf == pytest.approx(3.0)
+    assert merged.stalls == 1 and merged.max_stall_s == 2.0 and merged.rtf == pytest.approx(60.0 / 20.0)
     assert (merged.ticks, merged.beats, merged.beats_due) == (15, 14, 15)
     assert merged.channels == ("engine", "nav/jackal")
     assert LockstepSummary.from_dict(merged.to_dict()) == merged

@@ -240,7 +240,7 @@ their inference time.
 `arena planners test <planner...|--all>` runs one short crowded stage per
 contestant with `lockstep: true` (`lockstep.paused: false`, headless). The
 runner always watches `/arena/state/lockstep` and records, per episode and per
-step, the stall count, the longest stall, the mean measured rtf, the
+step, the stall count, the longest stall, the rtf (sim time over wall time from the reset on), the
 `nav/`/`planner/` beat channels registered, the gated ticks, and the beat
 heartbeats received against the ticks those beats were due on
 (`lockstep_stalls`, `lockstep_max_stall_s`, `lockstep_rtf`,
