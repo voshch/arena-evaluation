@@ -7,7 +7,7 @@ import pathlib
 
 import yaml
 
-from arena_evaluation.perception.episodes import read_episode
+from arena_evaluation.perception.episodes import perceived_topics, read_episode
 from arena_evaluation.perception.metrics import Frame, detection_metrics, tracking_metrics
 from arena_evaluation.perception.video import write_video
 
@@ -37,12 +37,16 @@ def run(benchmark_dir: pathlib.Path, output_dir: pathlib.Path | None = None, vid
     output_dir.mkdir(parents=True, exist_ok=True)
     frames_by_run: dict[tuple[str, str], list[Frame]] = {}  # (stage, contestant) -> frames
     episodes_by_run: dict[tuple[str, str], int] = {}
-    for index, episode_dir in enumerate(latest_episode_dirs(benchmark_dir)):
+    sequence = 0
+    for episode_dir in latest_episode_dirs(benchmark_dir):
         mcap = episode_dir / f"{episode_dir.name}.mcap"
         if not mcap.is_file():
             continue
         meta = read_meta(episode_dir)
-        frames = read_episode(mcap, index)
+        frames: list[Frame] = []
+        for topic in perceived_topics(mcap):
+            frames.extend(read_episode(mcap, sequence, topic))
+            sequence += 1
         if not frames:
             continue
         key = (str(meta.get("stage", "all")), str(meta.get("planner", "unknown")))

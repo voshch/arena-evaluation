@@ -14,7 +14,7 @@ from geometry_msgs.msg import TransformStamped
 from rclpy.serialization import serialize_message
 from tf2_msgs.msg import TFMessage
 
-from arena_evaluation.perception.episodes import read_episode
+from arena_evaluation.perception.episodes import perceived_topics, read_episode
 from arena_evaluation.perception.metrics import detection_metrics
 
 pytestmark = pytest.mark.ros
@@ -67,10 +67,13 @@ def _record(path: pathlib.Path) -> pathlib.Path:
 
 
 def test_a_recorded_episode_becomes_scored_frames(tmp_path: pathlib.Path) -> None:
-    frames = read_episode(_record(tmp_path / "episode"), episode=3)
+    mcap = _record(tmp_path / "episode")
+    topics = perceived_topics(mcap)
+    frames = read_episode(mcap, 3, topics[0])
 
     metrics = detection_metrics(frames)
 
+    assert topics == [f"{ROBOT_NS}/perceived_peds"]
     assert len(frames) == 21
     assert frames[0].truth[0].id == 3_000_004 and frames[0].robot == pytest.approx((0.0, 0.0, 0.0))
     assert metrics["recall"] == 1.0 and metrics["precision"] == 0.5

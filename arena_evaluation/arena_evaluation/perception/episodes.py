@@ -99,14 +99,20 @@ def read_map(mcap: pathlib.Path) -> Grid | None:
     return None
 
 
-def read_episode(mcap: pathlib.Path, episode: int) -> list[Frame]:
-    """The perception frames of one episode; ids are offset by the episode so episodes never share an id."""
+def perceived_topics(mcap: pathlib.Path) -> list[str]:
+    """The perceived_peds topic of every robot recorded in the episode."""
+    reader = rosbag2_py.SequentialReader()
+    reader.open(rosbag2_py.StorageOptions(uri=str(mcap), storage_id="mcap"), rosbag2_py.ConverterOptions("", ""))
+    return sorted(t.name for t in reader.get_all_topics_and_types() if t.name.endswith("/perceived_peds"))
+
+
+def read_episode(mcap: pathlib.Path, sequence: int, perceived_topic: str) -> list[Frame]:
+    """The perception frames of one robot in one episode; ids are offset by the sequence so no two share an id."""
     reader = rosbag2_py.SequentialReader()
     reader.open(rosbag2_py.StorageOptions(uri=str(mcap), storage_id="mcap"), rosbag2_py.ConverterOptions("", ""))
     types = {t.name: t.type for t in reader.get_all_topics_and_types()}
-    perceived_topic = find_topic(types, "/perceived_peds")
     truth_topic = find_topic(types, "/arena_peds")
-    if perceived_topic is None or truth_topic is None:
+    if truth_topic is None:
         return []
     map_topic = find_topic(types, "map", MAP_TYPE)
     tf_topics = [t for t in types if types[t] == "tf2_msgs/msg/TFMessage" and t.lstrip("/").startswith("tf")]
@@ -147,7 +153,7 @@ def read_episode(mcap: pathlib.Path, episode: int) -> list[Frame]:
         robot = robot_pose(tf, msg.header.frame_id, robot_frame, stamp)
         if robot is None:
             continue
-        frame = make_frame(episode, stamp, receive_time - stamp, robot, truth[nearest], msg, grid)
+        frame = make_frame(sequence, stamp, receive_time - stamp, robot, truth[nearest], msg, grid)
         before = robot_pose(tf, msg.header.frame_id, robot_frame, stamp - TURN_RATE_WINDOW)
         if before is not None:
             turn = math.atan2(math.sin(robot[2] - before[2]), math.cos(robot[2] - before[2]))
@@ -167,10 +173,10 @@ def robot_pose(tf: tf2_ros.Buffer, map_frame: str, robot_frame: str, stamp: floa
     return pose.transform.translation.x, pose.transform.translation.y, yaw
 
 
-def make_frame(episode: int, stamp: float, latency: float, robot: tuple[float, float, float], truth: PedestrianFrame, estimate: PedestrianFrame, grid: Grid | None) -> Frame:
+def make_frame(sequence: int, stamp: float, latency: float, robot: tuple[float, float, float], truth: PedestrianFrame, estimate: PedestrianFrame, grid: Grid | None) -> Frame:
     """One frame with the people within MAX_RANGE; truth is moved forward to the estimate's stamp with its own velocity."""
     dt = stamp - stamp_of(truth)
-    offset = episode * 1_000_000
+    offset = sequence * 1_000_000
     people = []  # (x, y, pedestrian) at the estimate's stamp
     for p in frame_people(truth):
         people.append((p.x + p.vx * dt, p.y + p.vy * dt, p))

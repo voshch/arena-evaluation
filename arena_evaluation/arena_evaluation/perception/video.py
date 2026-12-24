@@ -12,15 +12,16 @@ matplotlib.use("Agg")  # no display in the container
 import matplotlib.pyplot as plt
 from matplotlib.animation import FFMpegWriter
 
-from arena_evaluation.perception.episodes import MAX_RANGE, read_episode, read_map
+from arena_evaluation.perception.episodes import MAX_RANGE, perceived_topics, read_episode, read_map
 from arena_evaluation.perception.metrics import FRONT_HALF_ANGLE, GATE, match
 
-FPS = 10  # one video frame per perceived_peds message (detectors publish 10 per second)
+FPS = 10  # one video frame per perceived_peds message
 
 
 def write_video(mcap: pathlib.Path, out: pathlib.Path, title: str) -> int:
     """Write out (.mp4) for the episode in mcap; returns the number of frames drawn."""
-    frames = read_episode(mcap, 0)
+    topics = perceived_topics(mcap)
+    frames = read_episode(mcap, 0, topics[0]) if topics else []
     if not frames:
         return 0
     grid = read_map(mcap)
