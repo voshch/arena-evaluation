@@ -74,6 +74,10 @@ class FleetRecorder:
         self._sink = sink
         self._recorded: set[tuple[str, str]] = set()
 
+    def robots(self) -> frozenset[RobotRef]:
+        """Every robot the fleet snapshots named."""
+        return frozenset(RobotRef(env_id=env_id, robot_id=f"{env_id}_{name}") for env_id, name in self._recorded)
+
     def record(self, t_ns: int, env_id: str, robots: Sequence[FleetRobot]) -> None:
         for state in robots:
             name = str(state.descriptor.name)

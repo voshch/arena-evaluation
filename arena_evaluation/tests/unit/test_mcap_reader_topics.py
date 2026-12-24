@@ -924,6 +924,34 @@ def test_pedestrian_base_frames_are_not_robot_tracks(every_topic: tuple[pathlib.
     assert pl.read_parquet(out / "robot_tracks.parquet")["robot_id"].unique().to_list() == ["env_0_jackal"]
 
 
+DESCRIPTOR = "MSG: arena_runtime_msgs/RobotDescriptor\nstring name\nstring model\nstring ns\nstring frame\nstring base_frame"
+ROBOT_STATE = "MSG: arena_runtime_msgs/RobotState\narena_runtime_msgs/RobotDescriptor descriptor\ndiagnostic_msgs/KeyValue[] params"
+ROBOT_FLEET = ("arena_runtime_msgs/msg/RobotFleet", _msgdef("arena_runtime_msgs/RobotState[] robots", ROBOT_STATE, DESCRIPTOR, KEY_VALUE))
+
+
+def test_only_robots_become_tracks_whatever_the_pedestrian_messages_name(tmp_path: pathlib.Path):
+    idle = {"descriptor": {"name": "idle", "model": "jackal", "ns": "/env_0/idle", "frame": "env_0/idle", "base_frame": "env_0/idle/base_link"}, "params": []}
+    odom = {"header": _header(1, 0, "odom"), "pose": {"pose": {"position": {"x": 1.0}, "orientation": {"w": 1.0}}}, "twist": {"twist": {}}}
+    frames = [
+        _transform("map", "env_0/jackal/base_link", 1.0, 0.0),
+        _transform("map", "env_0/idle/base_link", 2.0, 0.0),
+        _transform("map", "env_0/tb/base_footprint", 3.0, 0.0),
+        _transform("map", "env_0/latecomer/base_link", 4.0, 0.0),
+    ]
+    bag = _write_bag(
+        tmp_path / "run.mcap",
+        [
+            ("/env_0/state/robots", ROBOT_FLEET, {"robots": [idle]}, 0),
+            ("/env_0/jackal/odom", ODOMETRY, odom, 1 * SEC),
+            ("/env_0/tb/cmd_vel", TWIST_MSG, {"linear": {"x": 0.2}, "angular": {}}, 1 * SEC),
+            ("/tf", TF_MESSAGE, {"transforms": frames}, 2 * SEC),
+        ],
+    )
+    MCAPReader(bag).read(tmp_path / "out")
+    tracks = pl.read_parquet(tmp_path / "out" / "robot_tracks.parquet")
+    assert sorted(tracks["robot_id"].unique().to_list()) == ["env_0_idle", "env_0_jackal", "env_0_tb"]
+
+
 def test_reader_rejects_a_directory_without_bags(tmp_path: pathlib.Path):
     with pytest.raises(FileNotFoundError, match="No MCAP file"):
         MCAPReader(tmp_path).read(tmp_path / "out")
