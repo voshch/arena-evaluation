@@ -629,30 +629,32 @@ def stage_params(stage_config: dict, modes: TaskModes, namespaces: dict[str, dic
 
 
 @functools.cache
-def declared_mode_params(layer_name: str) -> frozenset[str]:
-    """Every parameter name the mode schemas of a task layer declare."""
+def declared_mode_params(layer_name: str) -> typing.Mapping[str, object]:
+    """The default of every parameter the mode schemas of a task layer declare, by its full name."""
     import rclpy
     import rclpy.context
     from arena_rclpy_mixins.ROSParamServer import ROSParamServer
-    from rcl_interfaces.srv import ListParameters
 
     context = rclpy.context.Context()
     rclpy.init(args=[], context=context)
     node = ROSParamServer(f"arena_evaluation_mode_params_{os.getpid()}", context=context, start_parameter_services=False)
     try:
         declare_mode_schemas(task_layer(layer_name), node)
-        return frozenset(node.list_parameters([], ListParameters.Request.DEPTH_RECURSIVE).names)
+        return {name: node.get_parameter(name).value for name in node.get_parameters_by_prefix("")}
     finally:
         node.destroy_node()
         rclpy.shutdown(context=context)
 
 
-def preload_targets(stages: typing.Iterable[Suite.Stage]) -> dict[str, list[str]]:
-    """The preload_world flags of the scenarios the stages play and the models their modes' settings name, by world."""
+def preload_targets(steps: typing.Iterable[Step]) -> dict[str, list[str]]:
+    """The preload_world flags of the scenarios the steps' stages play and the models their modes' settings or defaults name, by world."""
     targets: dict[str, dict[tuple[str, str], None]] = {}
-    for stage in stages:
+    for step in steps:
+        stage = step.stage
+        declared = declared_mode_params(task_layer_name(step.task_layer))
+        namespaces = task_layer(step.task_layer).mode_namespaces()
         wanted = targets.setdefault(WorldIdentifier.split_filter(stage.map)[0], {})
-        for mode in sorted({mode for names in stage.modes.values() for mode in names.split(",")}):
+        for axis, mode in sorted((axis, mode) for axis, names in stage.modes.items() for mode in names.split(",")):
             block = (stage.config or {}).get(mode)
             block = block if isinstance(block, dict) else {}
             if mode == _SCENARIO_MODE:
@@ -660,7 +662,8 @@ def preload_targets(stages: typing.Iterable[Suite.Stage]) -> dict[str, list[str]
             for kind, flag in _MODEL_FLAGS.items():
                 group = block.get(kind)
                 if isinstance(group, dict) and group.get("max") != 0:
-                    wanted.update(((flag, str(model)), None) for model in group.get("models") or ())
+                    default = declared.get(f"{namespaces.get(axis, {}).get(mode)}.{kind}.models")
+                    wanted.update(((flag, str(model)), None) for model in group.get("models", default) or ())
     return {world: [*(() if any(flag == "--scenario" for flag, _ in wanted) else ("--no-scenarios",)), *(part for pair in wanted for part in pair)] for world, wanted in targets.items()}
 
 

@@ -1656,10 +1656,12 @@ def test_preload_targets_name_each_world_once_with_what_is_played_in_it():
             },
         ),
         _make_stage()._replace(map="hall", config={"random": {"interactive": {"models": ["shelf"]}}}),
+        _make_stage()._replace(map="yard", config={"random": {"static": {"min": 1, "max": 2}, "dynamic": {"max": 0}}}),
     ]
-    assert preload_targets(stages) == {
+    assert preload_targets(Step(contestant=_make_contestant(), stage=stage) for stage in stages) == {
         "office": ["--scenario", "4", "--scenario", "default"],
         "hall": ["--no-scenarios", "--human", "arenian", "--object", "shelf", "--object", "box"],
+        "yard": ["--no-scenarios", "--object", "Warehouse/Object/Barrel_Plastic"],
     }
 
 

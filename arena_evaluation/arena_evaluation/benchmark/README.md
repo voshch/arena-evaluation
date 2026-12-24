@@ -53,6 +53,7 @@ Run output structure in `$ARENA_DATA_DIR/benchmarks/<run_id>/`:
 |-- manifest.yaml              # Config snapshot
 |-- progress.csv               # Append-only, one row per episode
 |-- superseded_progress.csv    # Rows of a step's earlier attempts, kept out of progress.csv
+|-- collision_shapes/          # Per world how each mesh was cut for MuJoCo: cutter version, content key, method, pieces
 |-- runner.log                 # Python logging and launch output
 |-- roslog/                    # ROS_LOG_DIR of this run's runtime, arena_env_<id>_<ts>.log per spawned env
 |-- .benchmark_state.json      # Per-step status
@@ -156,9 +157,12 @@ requested, whatever the episode outcomes were. It is the wedge check behind
 
 A run first fetches the assets its cells' worlds and scenarios reference and the models a
 stage's `config` names (`random`'s `dynamic`, `static` and `interactive`), so their download
-counts against no spawn budget and no `env.bootstrap_timeout`. A mode's own default models
-download during the spawn. When a fetch fails the run goes on, names the world again ahead of
-the preflight verdict, and `runner.log` lists the missing assets.
+counts against no spawn budget and no `env.bootstrap_timeout`. A group without `models` takes the
+mode's default ones. When a fetch fails the run goes on, names the world again ahead of
+the preflight verdict, and `runner.log` lists the missing assets. Under MuJoCo physics it also
+cuts their collision pieces first and writes how to `collision_shapes/<world>.yaml`, and a reset
+holds the simulation until a model the fetch did not name is cut. A mesh whose cut failed
+collides as one hull for the whole run, with a warning.
 
 `--spawn-budget` (default 600s) caps how long a single env spawn is allowed to run before
 the runner gives up, on top of the inactivity heuristic: a spawn fails after 120s without a
