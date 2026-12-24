@@ -65,6 +65,16 @@ def test_an_unjudged_reason_beside_another_reason_keeps_both_defects() -> None:
     assert reason == f"{invalid_episode('incomplete_recording')};{invalid_episode('unjudged_ticks')}"
 
 
+def test_ticks_without_planner_inputs_keep_the_episode_rankable() -> None:
+    integrity = ("robot 'jackal': planner ticks without inputs: laser_scan 1, pedestrians 19",)
+    assert episode_validity(robot_tracks=_tracks([0.0, 0.1]), outcome_state=RANKABLE_OUTCOME, integrity=integrity) == (True, None)
+
+
+def test_ticks_without_planner_inputs_beside_another_reason_rank_out_for_that_reason_alone() -> None:
+    integrity = ("robot moved by hand", "robot 'jackal': planner ticks without inputs: pedestrians 3")
+    assert episode_validity(robot_tracks=_tracks([0.0, 0.1]), outcome_state=RANKABLE_OUTCOME, integrity=integrity) == (False, invalid_episode("incomplete_recording"))
+
+
 def test_a_short_track_has_no_teleport() -> None:
     assert teleport_reason(_tracks([0.0])) is None
 

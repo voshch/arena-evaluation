@@ -34,6 +34,9 @@ UNJUDGED_GAP_LIMIT_S: Final[float] = 0.5
 #: The integrity reason ``arena_runtime``'s env node records for the ticks no sample covered.
 _UNJUDGED_REASON: Final[re.Pattern[str]] = re.compile(r"^unjudged (?P<total>[0-9.]+) s in [0-9]+ gaps, largest (?P<largest>[0-9.]+) s$")
 
+#: The integrity reason ``arena_runtime``'s env node records for a robot whose planner ticked without an input it was owed, flagged and never ranked on.
+_MISSED_INPUTS_REASON: Final[re.Pattern[str]] = re.compile(r"^robot '[^']+': planner ticks without inputs: [^ ]+ [0-9]+(, [^ ]+ [0-9]+)*$")
+
 
 def invalid_episode(why: str) -> str:
     """``invalid_episode:<why>`` token, rejected when ``why`` is outside the declared vocabulary."""
@@ -88,7 +91,8 @@ def episode_validity(
         why = "simulator_error" if outcome_state == FATAL_OUTCOME_STATE else "incomplete_recording"
         defects[invalid_episode(why)] = None
     unjudged = [match for reason in integrity if (match := _UNJUDGED_REASON.match(reason)) is not None]
-    if len(unjudged) < len(integrity):
+    missed = [reason for reason in integrity if _MISSED_INPUTS_REASON.match(reason)]
+    if len(unjudged) + len(missed) < len(integrity):
         defects[invalid_episode("incomplete_recording")] = None
     if any(float(match["total"]) > UNJUDGED_TOTAL_LIMIT_S or float(match["largest"]) > UNJUDGED_GAP_LIMIT_S for match in unjudged):
         defects[invalid_episode("unjudged_ticks")] = None
