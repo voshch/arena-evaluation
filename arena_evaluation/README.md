@@ -214,14 +214,28 @@ arena evaluation migrate <run dir> --report migration_report.yaml
 See [docs/migrate.md](docs/migrate.md) for the supported generations, the NULL-and-reason mapping, the
 descriptor synthesis rule, `migration_report.yaml` and the limits.
 
-### 6. People perception
+### 7. People perception
+
+Scores the people a robot detects itself (`robot.mobile.peds:=perceived`) against the simulator's. Needs a detector and the `perception` extra, see [arena_planners](https://github.com/arena-planners/arena_planners#people-perception).
 
 ```bash
 arena evaluation benchmark --suite perception --contest perception
 arena evaluation perception --benchmark-dir $ARENA_DATA_DIR/benchmarks/<run_id>
 ```
 
-Scores each robot's own pedestrian estimate (`perceived_peds`, recorded when a contestant sets `mobile.peds: perceived`) against the simulator's `arena_peds` and writes `analysis/perception/perception.{json,md}`, one column per contestant. Every `perceived_peds` message is one frame, compared with the truth message nearest in time, moved forward to the frame's stamp with its own velocity. People and estimates more than 10 m from the robot are left out. Truth and estimates are paired one-to-one with the smallest total distance (`scipy`), within 0.5 m. From the pairs come recall, precision, position and velocity error, and recall by distance, by occlusion (the share of 5 sight lines across the person blocked by map walls or nearer people) and by direction (within 35 degrees of the robot's heading, the camera's view, or not). Latency is the recording time minus the sensor stamp. HOTA, MOTA, ID switches and IDF1 come from the `trackers` library (`perception` extra), with similarity 1 - distance / 1 m. The `perception` suite drives a Jackal with an OAK-D camera through random crowds in the airport; the `perception` contest runs HMPNav on the truth and on each detector's estimate. `--videos` also writes a top-down replay of each stage's first episode per contestant (`<stage>_<contestant>.mp4`: people found in green, missed in red, estimates with id and velocity). The report has one table per stage. Recall is also split by kind (on foot, wheelchair, cane, walker, from the humansim agent type), by speed (standing below 0.2 m/s, fast from 1.5 m/s) and, with precision, by whether the robot is turning (from 0.3 rad/s). The `perception_breakit` suite and contest run one scripted scene per failure mode (`perception_groups`, `_furniture`, `_mobility`, `_fast`, `_turning` in the airport, `perception_corner` in `hospital_1_bare`) and 5, 20 and 40 random people; `perception_cadrl` runs the main suite with CADRL instead of HMPNav.
+The report lands in `<run>/analysis/perception/` (`perception.md`, `perception.json`), one table per stage:
+
+- recall and precision, recall also by distance, occlusion, direction, kind of person and speed
+- position error, velocity error and latency
+- tracking scores (HOTA, MOTA, IDF1, ID switches)
+
+`--videos` adds a top-down video per stage and contestant.
+
+| Suite | Contest | Runs |
+| --- | --- | --- |
+| `perception` | `perception` | HMPNav in random airport crowds, with the simulator's people and with each detector |
+| `perception` | `perception_cadrl` | the same with CADRL |
+| `perception_breakit` | `perception_breakit` | HMPNav with each detector in hard scenes and growing crowds |
 
 Report manifests are declarative YAML bundles in `configs/reports/<name>/report.yaml`; the seven
 built-in ones are `standard`, `ecological`, `social`, `safety`, `characterization`, `failure_modes`
