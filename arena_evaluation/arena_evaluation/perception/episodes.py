@@ -17,6 +17,7 @@ from rosidl_runtime_py.utilities import get_message
 
 from arena_evaluation.perception.metrics import Frame, Person, person_kind
 from arena_evaluation.perception.occlusion import Grid, occlusion
+from arena_evaluation.processing.mcap_reader import recorded_base_frames, run_dir_of
 
 MAX_RANGE = 10.0  # m, people further from the robot are left out of the evaluation
 MAX_TRUTH_GAP = 0.2  # s, an estimate without a truth message this close in time is skipped
@@ -126,6 +127,7 @@ def read_episode(mcap: pathlib.Path, sequence: int, perceived_topic: str) -> lis
     perceived: list[tuple[float, PedestrianFrame]] = []  # (receive time, message)
     truth: list[PedestrianFrame] = []
     grid = None
+    frames_seen: set[str] = set()
     while reader.has_next():
         topic, data, receive_ns = reader.read_next()
         msg = deserialize_message(data, get_message(types[topic]))
@@ -137,12 +139,15 @@ def read_episode(mcap: pathlib.Path, sequence: int, perceived_topic: str) -> lis
             grid = Grid.from_msg(msg)
         else:
             for transform in msg.transforms:
+                frames_seen.add(transform.child_frame_id)
                 if topic in static_topics:
                     tf.set_transform_static(transform, "bag")
                 else:
                     tf.set_transform(transform, "bag")
 
-    robot_frame = base_link_of(perceived_topic)
+    robot_frame = base_frame_of(perceived_topic, frames_seen, recorded_base_frames(run_dir_of(mcap)))
+    if robot_frame is None:
+        return []
     truth_stamps = [stamp_of(m) for m in truth]
     frames = []
     for receive_time, msg in perceived:
@@ -194,12 +199,9 @@ def make_frame(sequence: int, stamp: float, latency: float, robot: tuple[float, 
     return Frame(stamp=stamp, latency=latency, robot=robot, truth=truth_people, estimate=estimates)
 
 
-def base_link_of(perceived_topic: str) -> str:
-    """`<env>/<robot>/base_link` of the robot whose namespace published perceived_peds."""
+def base_frame_of(perceived_topic: str, frames: set[str], base_frames: frozenset[str]) -> str | None:
+    """The recorded base frame of the robot whose namespace published perceived_peds."""
     parts = perceived_topic.strip("/").split("/")  # arena/env_0/arena_env_node/jackal/perceived_peds
-    env = ""
-    for part in parts:
-        if part.startswith("env_"):
-            env = part
-    robot = parts[-2]
-    return f"{env}/{robot}/base_link"
+    env = next((part for part in parts if part.startswith("env_")), "")
+    wanted = {f"{env}/{parts[-2]}/{base}".lower().lstrip("/") for base in base_frames}
+    return next((frame for frame in sorted(frames) if frame.lower().lstrip("/") in wanted), None)

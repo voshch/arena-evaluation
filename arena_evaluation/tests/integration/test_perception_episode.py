@@ -14,7 +14,7 @@ from geometry_msgs.msg import TransformStamped
 from rclpy.serialization import serialize_message
 from tf2_msgs.msg import TFMessage
 
-from arena_evaluation.perception.episodes import perceived_topics, read_episode
+from arena_evaluation.perception.episodes import base_frame_of, perceived_topics, read_episode
 from arena_evaluation.perception.metrics import detection_metrics
 
 pytestmark = pytest.mark.ros
@@ -79,3 +79,11 @@ def test_a_recorded_episode_becomes_scored_frames(tmp_path: pathlib.Path) -> Non
     assert metrics["recall"] == 1.0 and metrics["precision"] == 0.5
     assert metrics["position_error_m"]["median"] == pytest.approx(0.05)
     assert metrics["latency_ms"]["median"] == pytest.approx(30.0, abs=1.0)
+
+
+def test_the_base_frame_is_the_one_the_robot_was_recorded_with() -> None:
+    topic = f"{ROBOT_NS}/perceived_peds"
+    frames = {"env_0/jackal/lidar_link", "env_0/jackal/robot_base_footprint", "env_0/other/robot_base_footprint"}
+
+    assert base_frame_of(topic, frames, frozenset({"robot_base_footprint"})) == "env_0/jackal/robot_base_footprint"
+    assert base_frame_of(topic, frames, frozenset({"base_link"})) is None
