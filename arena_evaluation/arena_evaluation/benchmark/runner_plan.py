@@ -6,6 +6,7 @@ import asyncio
 import collections
 import copy
 import datetime
+import functools
 import hashlib
 import json
 import logging
@@ -28,6 +29,7 @@ from arena_runtime.env.task_layer import (
     TM_AXES,
     TaskLayer,
     TaskModes,
+    declare_mode_schemas,
     encode_modes,
     registered_modes,
     selection_args,
@@ -611,19 +613,38 @@ def _walk_dict(d: dict, prefix: str = "") -> list[Parameter]:
     return out
 
 
-def stage_params(stage_config: dict, modes: TaskModes, namespaces: dict[str, dict[str, str]]) -> list[Parameter]:
-    """Route stage.config blocks of the selected modes to Parameter[] under the full names of the mode's namespace."""
+def stage_params(stage_config: dict, modes: TaskModes, namespaces: dict[str, dict[str, str]], declared: typing.Collection[str]) -> list[Parameter]:
+    """Route stage.config blocks of the selected modes to Parameter[] under the full names of the mode's namespace, each leaf to the axes whose mode declares it, to every axis when none does."""
     out: dict[str, Parameter] = {}
-    for axis, names in modes.items():
-        namespace_by_mode = namespaces.get(axis, {})
-        for mode in names:
-            block = (stage_config or {}).get(mode)
-            namespace = namespace_by_mode.get(mode)
-            if namespace is None or not isinstance(block, dict):
-                continue
-            patched = {key: pathlib.Path(value).stem if mode == _SCENARIO_MODE and key == "file" and isinstance(value, str) else value for key, value in block.items()}
-            out.update((param.name, param) for param in _walk_dict(patched, namespace))
+    for mode, block in (stage_config or {}).items():
+        if not isinstance(block, dict):
+            continue
+        patched = {key: pathlib.Path(value).stem if mode == _SCENARIO_MODE and key == "file" and isinstance(value, str) else value for key, value in block.items()}
+        routes = [{param.name.removeprefix(f"{namespace}."): param for param in _walk_dict(patched, namespace)} for axis, names in modes.items() if mode in names and (namespace := namespaces.get(axis, {}).get(mode)) is not None]
+        for leaf in dict.fromkeys(leaf for route in routes for leaf in route):
+            candidates = [route[leaf] for route in routes]
+            owners = [param for param in candidates if param.name in declared] or candidates
+            out.update((param.name, param) for param in owners)
     return list(out.values())
+
+
+@functools.cache
+def declared_mode_params(layer_name: str) -> frozenset[str]:
+    """Every parameter name the mode schemas of a task layer declare."""
+    import rclpy
+    import rclpy.context
+    from arena_rclpy_mixins.ROSParamServer import ROSParamServer
+    from rcl_interfaces.srv import ListParameters
+
+    context = rclpy.context.Context()
+    rclpy.init(args=[], context=context)
+    node = ROSParamServer(f"arena_evaluation_mode_params_{os.getpid()}", context=context, start_parameter_services=False)
+    try:
+        declare_mode_schemas(task_layer(layer_name), node)
+        return frozenset(node.list_parameters([], ListParameters.Request.DEPTH_RECURSIVE).names)
+    finally:
+        node.destroy_node()
+        rclpy.shutdown(context=context)
 
 
 def preload_targets(stages: typing.Iterable[Suite.Stage]) -> dict[str, list[str]]:
@@ -699,7 +720,7 @@ def stage_request(step: Step) -> QueueEpisode.Request:
     request.action = QueueEpisode.Request.MERGE
     request.world = step.stage.map
     request.modes = encode_modes(modes)
-    request.params = list({param.name: param for param in [*stage_params(stage_config, modes, namespaces), *pinned]}.values())
+    request.params = list({param.name: param for param in [*stage_params(stage_config, modes, namespaces, declared_mode_params(task_layer_name(step.task_layer))), *pinned]}.values())
     request.human_params = _human_params(stage_config)
     return request
 
