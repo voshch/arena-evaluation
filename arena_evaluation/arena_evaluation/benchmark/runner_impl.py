@@ -16,9 +16,11 @@ import time
 import typing
 
 import rclpy
+import yaml
+from arena_bringup.constants import SimSimulator
 from arena_evaluation_msgs.msg import BenchmarkState
 from arena_evaluation_msgs.srv import RecordEpisode
-from arena_rclpy_mixins import ActionClientWrapper, ClientWrapper
+from arena_rclpy_mixins import ActionClientWrapper, ArenaMixinNode, ClientWrapper
 from arena_rclpy_mixins.stop_budget import child_grace_s
 from arena_runtime.env.stream_watch import ENV_FAULT
 from arena_runtime.env.task_layer import decode_modes, task_layer
@@ -95,7 +97,6 @@ _T = typing.TypeVar("_T")
 _log = logging.getLogger("arena_evaluation.benchmark.runner")
 
 if typing.TYPE_CHECKING:
-    from arena_rclpy_mixins import ArenaMixinNode
     from rclpy.publisher import Publisher
     from rclpy.subscription import Subscription
 
@@ -899,11 +900,13 @@ class _RunnerEnvMixin(_RunnerHost):
     async def _preload_assets(self, steps: typing.Iterable[Step]) -> list[str]:
         """Fetch the assets of the steps' worlds, scenarios and modes before any env boots on them, returning the worlds left incomplete."""
         incomplete: list[str] = []
-        for world, flags in preload_targets(step.stage for step in steps).items():
+        cuts = self._arena_passthrough.get("sim.physics") == SimSimulator.MUJOCO.value
+        for world, flags in preload_targets(steps).items():
             _log.info(f"fetching the assets of world {world!r}")
+            record = self._run_dir.path / "collision_shapes" / f"{world.replace('/', '_')}.yaml"
             with self._run_dir.log_path.open("a") as log:
                 proc = subprocess.Popen(
-                    ["ros2", "run", "arena_simulation_setup", "preload_world", world, *flags],
+                    ["ros2", "run", "arena_simulation_setup", "preload_world", world, *flags, *(["--record", str(record)] if cuts else ["--no-pieces"])],
                     stdout=log,
                     stderr=subprocess.STDOUT,
                     start_new_session=True,
@@ -914,6 +917,8 @@ class _RunnerEnvMixin(_RunnerHost):
             finally:
                 if proc.poll() is None:
                     await self._terminate_group(proc, ((signal.SIGTERM, _ARENA_SIGTERM_GRACE_S),))
+            if record.is_file() and (stand_ins := [mesh["mesh"] for mesh in yaml.safe_load(record.read_text())["meshes"] if mesh["method"].startswith(("fallback", "none"))]):
+                _log.warning(f"{len(stand_ins)} mesh(es) of world {world!r} collide without their exact shape in this run, {record} names them: {', '.join(stand_ins)}")
             if returncode != 0:
                 incomplete.append(world)
                 _log.error(f"fetching the assets of world {world!r} failed, {self._run_dir.log_path} names the missing ones, continuing without them")
