@@ -342,7 +342,7 @@ Examples:
     perception = subparsers.add_parser("perception", help="People perception (perceived_peds) against the simulator's pedestrians, per contestant.")
     perception.add_argument("--benchmark-dir", type=pathlib.Path, required=True, metavar="DIR", help="Benchmark run directory holding episodes/.")
     perception.add_argument("--output-dir", type=pathlib.Path, metavar="DIR", help="Where to write the report (default: <benchmark>/analysis/perception).")
-    perception.add_argument("--videos", action="store_true", help="Also write a top-down video of each contestant's first episode (<contestant>.mp4).")
+    perception.add_argument("--videos", action="store_true", help="Also write a top-down video of each stage's first episode per contestant (<stage>_<contestant>.mp4).")
 
     args = parser.parse_args(argv)
 
