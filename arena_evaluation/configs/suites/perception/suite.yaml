@@ -1,0 +1,24 @@
+# People perception against truth: random crowds in the airport, recorded for `evaluation perception`.
+# The Jackal carries an OAK-D camera on top, so the lidar and the camera detector see the same episodes.
+launch:
+  sim: gazebo
+  headless: true
+stages:
+- name: airport_random
+  map: airport
+  robot: jackal[top=camera/oakd_rgbd]
+  episodes: 10
+  timeout: 120s
+  tm_robots: random
+  tm_obstacles: random
+  config:
+    random:
+      dynamic:
+        min: 20
+        max: 20
+      static:
+        min: 0
+        max: 0
+      interactive:
+        min: 0
+        max: 0

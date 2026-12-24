@@ -89,6 +89,7 @@ def get_topics(namespace: str, parent_namespace: str = "") -> dict[str, TopicDef
         "tf_static": TopicDefinition("/tf_static", TFMessage, throttled=False, qos_transient_local=True),
         "tf_humans": TopicDefinition(f"{env_ns}/humans/tf", TFMessage, throttled=True),
         "peds": TopicDefinition(f"{env_ns}/arena_peds", PedestrianFrame, throttled=True),
+        "perceived_peds": TopicDefinition(f"{ns}/perceived_peds", PedestrianFrame, throttled=False),  # robot.mobile.peds:=perceived
         "agent_states": TopicDefinition(f"{p_ns}/agent_states", AgentFrame, throttled=True),
         "agent_meta": TopicDefinition(f"{p_ns}/agent_meta", AgentMeta, throttled=False, qos_transient_local=True),
         "interactions": TopicDefinition(

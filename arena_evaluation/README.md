@@ -108,6 +108,7 @@ arena_evaluation/
 |   |   |-- profiler.py        <- PipelineProfiler (CPU, GPU, RAM)
 |   |   `-- cli.py             <- Benchmark management CLI
 |   |-- mcp/                   <- evaluation domain of the Arena MCP server
+|   |-- perception/            <- People perception against truth (`evaluation perception`)
 |   |-- cli.py                 <- Evaluation pipeline CLI
 |   `-- cli_acoustic.py        <- Acoustic analysis subcommands
 |-- config/
@@ -213,6 +214,29 @@ arena evaluation migrate <run dir> --report migration_report.yaml
 See [docs/migrate.md](docs/migrate.md) for the supported generations, the NULL-and-reason mapping, the
 descriptor synthesis rule, `migration_report.yaml` and the limits.
 
+### 7. People perception
+
+Scores the people a robot detects itself (`robot.mobile.peds:=perceived`) against the simulator's. Needs a detector and the `perception` extra, see [arena_planners](https://github.com/arena-planners/arena_planners#people-perception).
+
+```bash
+arena evaluation benchmark --suite perception --contest perception
+arena evaluation perception --benchmark-dir $ARENA_DATA_DIR/benchmarks/<run_id>
+```
+
+The report lands in `<run>/analysis/perception/` (`perception.md`, `perception.json`), one table per stage:
+
+- recall and precision, recall also by distance, occlusion, direction, kind of person and speed
+- position error, velocity error and latency
+- tracking scores (HOTA, MOTA, IDF1, ID switches)
+
+`--videos` adds a top-down video per stage and contestant.
+
+| Suite | Contest | Runs |
+| --- | --- | --- |
+| `perception` | `perception` | HMPNav in random airport crowds, with the simulator's people and with each detector |
+| `perception` | `perception_cadrl` | the same with CADRL |
+| `perception_breakit` | `perception_breakit` | HMPNav with each detector in hard scenes and growing crowds |
+
 Report manifests are declarative YAML bundles in `configs/reports/<name>/report.yaml`; the seven
 built-in ones are `standard`, `ecological`, `social`, `safety`, `characterization`, `failure_modes`
 and `everything`.
@@ -240,6 +264,7 @@ Commands:
   migrate   Convert a run recorded before the native layout, in place
   validate  Check a suite or contest definition without running it
   acoustic  Acoustic analysis subcommands (list, animate, snapshot)
+  perception  People perception against the simulator's pedestrians (--benchmark-dir, --output-dir, --videos)
 ```
 
 | Flag | Description |
