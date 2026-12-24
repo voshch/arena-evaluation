@@ -55,7 +55,8 @@ closes the episode and moves its MCAP to `episode_XXX/episode_XXX.mcap`. START a
 while the episode has no open writer and a repeated START tries to open it again. STOP answers
 `success: false` for an episode that never had a writer and logs `NOT RECORDED`. A recorder that no runner has
 called START on, the env launch's own, closes the episode at its terminal record instead, so nothing of
-the next reset lands in it.
+the next reset lands in it. On SIGINT or SIGTERM such a recorder first waits up to 3 s for that record of
+the running episode.
 The recorder offers `start_episode` only once the env's `state/robots` fleet has reached it, and the
 benchmark runner waits for that service before it runs an episode, so every episode it records starts
 with the fleet and the robot topics subscribed.

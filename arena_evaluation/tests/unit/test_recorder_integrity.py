@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import pathlib
+import threading
+import time
 
 import pytest
 
@@ -59,3 +61,28 @@ def test_queued_record_of_the_next_episode_leaves_integrity_of_the_current_one(
 
     assert recorder_node.current_sim_episode_id == 5
     assert _yaml_integrity(recorder_node) == ["jackal: elevator teleport 'a' -> 'b' failed: TimeoutError()"]
+
+
+def test_a_stopped_recorder_waits_for_the_record_that_ends_the_episode(recorder_node: DataRecorderNode) -> None:
+    recorder_node.episode_record_callback(_record(7, EpisodeRecord.RUNNING))
+    path = recorder_node.current_metadata_path
+    waiting = threading.Thread(target=recorder_node.await_episode_end)
+    waiting.start()
+    time.sleep(0.2)
+    assert waiting.is_alive()
+
+    recorder_node.episode_record_callback(_record(7, EpisodeRecord.SKIPPED))
+    waiting.join(timeout=1.0)
+
+    assert not waiting.is_alive()
+    assert yaml.safe_load(path.read_text())["outcome_state"] == EpisodeRecord.SKIPPED
+
+
+@pytest.mark.parametrize("runner_driven", [False, True])
+def test_a_stopped_recorder_does_not_wait_without_an_open_episode_or_under_a_runner(recorder_node: DataRecorderNode, runner_driven: bool) -> None:
+    if runner_driven:
+        recorder_node.episode_record_callback(_record(8, EpisodeRecord.RUNNING))
+        recorder_node._runner_driven = True
+    start = time.monotonic()
+    recorder_node.await_episode_end()
+    assert time.monotonic() - start < 0.5

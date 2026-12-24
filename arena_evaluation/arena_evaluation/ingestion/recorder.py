@@ -9,6 +9,7 @@ import signal
 import struct
 import sys
 import threading
+import time
 from collections.abc import Callable, Mapping
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Final, TypedDict, Unpack
@@ -174,6 +175,7 @@ def _state_types() -> dict[str, tuple[type, str, bool]]:
 
 
 _GIT_READ_WAIT_S = 10.0
+_EPISODE_END_WAIT_S = 3.0
 _FLEET_WAIT_TICKS = 3
 
 _OUTCOME_LABELS = {
@@ -1366,6 +1368,12 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
             "optional_topics": list(config.get("optional_topics") or []),
         }
 
+    def await_episode_end(self) -> None:
+        """Wait, at most `_EPISODE_END_WAIT_S`, for the env to publish how the episode being recorded ended, which a benchmark runner decides itself."""
+        deadline = time.monotonic() + _EPISODE_END_WAIT_S
+        while not self._runner_driven and self._episode_open() and self.current_outcome_state not in _TERMINAL_OUTCOMES and time.monotonic() < deadline:
+            time.sleep(0.02)
+
     def finalize(self):
         """Close the current episode writer and write final metadata."""
         if self.is_shutting_down:
@@ -1422,7 +1430,8 @@ def main(args: list[str] | None = None):
     rclpy.init(args=args)
 
     try:
-        spin_node(DataRecorderNode(), executor=create_executor())
+        node = DataRecorderNode()
+        spin_node(node, executor=create_executor(), before_stop=node.await_episode_end)
     except Exception as e:
         print(f"[DataRecorder] Exception in main: {e}", flush=True)
         import traceback
