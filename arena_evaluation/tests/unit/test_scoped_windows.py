@@ -228,3 +228,12 @@ def test_a_single_sample_bout_lasts_one_sample_period() -> None:
 def test_a_bout_shorter_than_the_sample_period_keeps_its_own_end() -> None:
     windows = _detect_windows(_pair_frame([3.0, 1.9, 1.8, 3.0, 3.0, 3.0], t_s=[0.0, 0.5, 0.6, 1.1, 1.6, 2.1]))
     assert windows.select("t_start_ns", "t_end_ns").rows() == [(NS_PER_S // 2, int(0.6 * NS_PER_S))]
+
+
+def test_a_pedestrian_seen_once_stays_for_the_sample_period_of_the_others() -> None:
+    rows = [{"t_ns": t_ns, "actor_id": "p1", "actor_x": 2.0} for t_ns in (0, 100_000_000, 200_000_000)]
+    rows.append({"t_ns": 100_000_000, "actor_id": "p2", "actor_x": 2.0})
+
+    windows = _detect_windows(_pairs_lf(rows))
+
+    assert list(windows.select("actor_id", "t_start_ns", "t_end_ns").iter_rows()) == [("p1", 0, 200_000_000), ("p2", 100_000_000, 200_000_000)]
