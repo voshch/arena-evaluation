@@ -1078,7 +1078,7 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
         try:
             MetadataWriter.write(self.current_metadata, self.current_metadata_path)
         except Exception as e:
-            self.get_logger().warn(f"Failed to write episode metadata: {e}")
+            self.get_logger().warning(f"Failed to write episode metadata: {e}")
 
     def _snapshot_robot_caps(self, robot_ns: str, model: str, params: dict[str, str]) -> dict[str, Any] | None:
         """Write the effective caps of a robot instance to its caps snapshot file."""
@@ -1198,7 +1198,7 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
             self.log_file.write(f"[{datetime.now().isoformat()}] {full_msg}\n")
         try:
             if rclpy.ok():
-                self.get_logger().warn(msg)
+                self.get_logger().warning(msg)
             else:
                 print(full_msg, flush=True)
         except Exception:
