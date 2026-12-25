@@ -563,25 +563,24 @@ def group_pending(steps: list[Step], simulator: str | None, world_swap: bool = F
 def _param_value(name: str, value: object) -> ParameterValue:
     if isinstance(value, bool):
         return ParameterValue(type=ParameterType.PARAMETER_BOOL, bool_value=value)
-    for scalar_type, param_type, field in (
-        (int, ParameterType.PARAMETER_INTEGER, "integer_value"),
-        (float, ParameterType.PARAMETER_DOUBLE, "double_value"),
-        (str, ParameterType.PARAMETER_STRING, "string_value"),
-    ):
-        if isinstance(value, scalar_type):
-            return ParameterValue(type=param_type, **{field: value})
+    if isinstance(value, int):
+        return ParameterValue(type=ParameterType.PARAMETER_INTEGER, integer_value=value)
+    if isinstance(value, float):
+        return ParameterValue(type=ParameterType.PARAMETER_DOUBLE, double_value=value)
+    if isinstance(value, str):
+        return ParameterValue(type=ParameterType.PARAMETER_STRING, string_value=value)
     if not isinstance(value, list):
         raise TypeError(f"unsupported param type for {name!r}: {type(value).__name__}")
     if not value:
         return ParameterValue(type=ParameterType.PARAMETER_STRING_ARRAY, string_array_value=[])
-    for element_type, param_type, field in (
-        (bool, ParameterType.PARAMETER_BOOL_ARRAY, "bool_array_value"),
-        (int, ParameterType.PARAMETER_INTEGER_ARRAY, "integer_array_value"),
-        (float, ParameterType.PARAMETER_DOUBLE_ARRAY, "double_array_value"),
-        (str, ParameterType.PARAMETER_STRING_ARRAY, "string_array_value"),
-    ):
-        if all(isinstance(element, element_type) for element in value):
-            return ParameterValue(type=param_type, **{field: value})
+    if all(isinstance(element, bool) for element in value):
+        return ParameterValue(type=ParameterType.PARAMETER_BOOL_ARRAY, bool_array_value=value)
+    if all(isinstance(element, int) for element in value):
+        return ParameterValue(type=ParameterType.PARAMETER_INTEGER_ARRAY, integer_array_value=value)
+    if all(isinstance(element, float) for element in value):
+        return ParameterValue(type=ParameterType.PARAMETER_DOUBLE_ARRAY, double_array_value=value)
+    if all(isinstance(element, str) for element in value):
+        return ParameterValue(type=ParameterType.PARAMETER_STRING_ARRAY, string_array_value=value)
     raise TypeError(f"unsupported mixed list type for {name!r}")
 
 

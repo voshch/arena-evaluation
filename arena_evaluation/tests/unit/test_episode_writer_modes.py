@@ -50,6 +50,11 @@ def _twist_msg(vx: float) -> Twist:
     return msg
 
 
+def _only_mcap(bag_dir: Path) -> Path:
+    (mcap,) = bag_dir.glob("*.mcap")
+    return mcap
+
+
 def _mcap_topics(path: Path) -> set[str]:
     from mcap.reader import NonSeekingReader
 
@@ -131,7 +136,7 @@ def test_hybrid_mode_writes_only_opted_in_topics_to_mcap(tmp_path: Path) -> None
     assert (ep_dir / "topics" / "robot_cmd_vel.parquet").exists()
     assert (ep_dir / "topics" / "robot_scan_summary.parquet").exists()
     assert not (ep_dir / f"{EPISODE}.mcap").exists()
-    assert _mcap_topics(ep_dir / "sidecar" / "sidecar_0.mcap") == {SCAN_TOPIC.strip("/")}
+    assert _mcap_topics(_only_mcap(ep_dir / "sidecar")) == {SCAN_TOPIC.strip("/")}
 
 
 @pytest.mark.parametrize(
@@ -200,7 +205,7 @@ def test_hybrid_with_mcap_on_failure_preserves_sidecar_without_collision(
     writer.close_episode(outcome_state=outcome_state)
 
     assert not (ep_dir / f"{EPISODE}.pending").exists()
-    assert _mcap_topics(ep_dir / "sidecar" / "sidecar_0.mcap") == {SCAN_TOPIC.strip("/")}
+    assert _mcap_topics(_only_mcap(ep_dir / "sidecar")) == {SCAN_TOPIC.strip("/")}
     failure_mcap = ep_dir / f"{EPISODE}.mcap"
     assert failure_mcap.exists() is expect_failure_mcap
     if expect_failure_mcap:

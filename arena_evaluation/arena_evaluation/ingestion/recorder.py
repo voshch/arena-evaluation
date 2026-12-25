@@ -50,6 +50,7 @@ if TYPE_CHECKING:
     from builtin_interfaces.msg import Time
     from rcl_interfaces.msg import ParameterValue
     from rclpy.context import Context
+    from rclpy.type_support import Msg
 
     from .topics import TopicDefinition
 
@@ -307,6 +308,8 @@ _RECORDER_PARAMS = (
 
 
 class DataRecorderNode(ROSParamServer, EpisodeWriter):
+    is_shutting_down = True
+
     def __init__(self, **node_kwargs: Unpack[_NodeKwargs]):
         super().__init__(
             "arena_evaluation_data_recorder",
@@ -604,7 +607,7 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
 
             qos_profile, callback = self._env_topic_binding(key, t_def)
             raw = key not in _DESERIALIZED_TOPIC_KEYS
-            sub = self.create_subscription(msg_type, topic_name, callback, qos_profile, raw=raw)  # pyright: ignore[reportArgumentType]
+            sub = self.create_subscription(msg_type, topic_name, callback, qos_profile, raw=raw)
             self.subs.append(sub)
             if key == "episode_record":
                 self.subs.append(self.create_subscription(msg_type, topic_name, self.episode_record_history_callback, _EPISODE_HISTORY_QOS))
@@ -1110,12 +1113,12 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
             return "", ""
         return str(body["cmd_vel_topic"]), str(body["odom_topic"]) if physics in _CONTROLLER_ODOM_PHYSICS else "odom"
 
-    def _create_throttled_callback(self, topic_name: str, msg_type: type, *, rate_hz: float = DEFAULT_THROTTLE_RATE_HZ) -> Callable[[object], None]:
+    def _create_throttled_callback(self, topic_name: str, msg_type: type, *, rate_hz: float = DEFAULT_THROTTLE_RATE_HZ) -> Callable[[Msg | bytes | bytearray], None]:
         """A callback through the topic's rate gate, on the header stamp when the message carries one."""
         interval_ns = min_interval_ns(resolve_rate_hz(self.record_rates_hz, topic_name, rate_hz))
         stamped = leads_with_header(msg_type)
 
-        def callback(msg: object) -> None:
+        def callback(msg: Msg | bytes | bytearray) -> None:
             if self.current_time is None:
                 if self._pre_clock_buffer is not None:
                     self._pre_clock_buffer.append((topic_name, msg))
@@ -1135,8 +1138,8 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
             self._throttle_gates[topic_name] = gate
         return gate
 
-    def _create_unthrottled_callback(self, topic_name: str) -> Callable[[object], None]:
-        def callback(msg: object) -> None:
+    def _create_unthrottled_callback(self, topic_name: str) -> Callable[[Msg | bytes | bytearray], None]:
+        def callback(msg: Msg | bytes | bytearray) -> None:
             if self.current_time is None:
                 if self._pre_clock_buffer is not None:
                     self._pre_clock_buffer.append((topic_name, msg))
@@ -1216,7 +1219,7 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
         except Exception:
             print(full_msg, flush=True)
 
-    def _write_to_bag_at(self, topic_name: str, msg: object, timestamp_ns: int):
+    def _write_to_bag_at(self, topic_name: str, msg: Msg | bytes | bytearray, timestamp_ns: int):
         if self.is_shutting_down or topic_name in self._unrecorded:
             return
 
