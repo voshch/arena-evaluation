@@ -440,7 +440,7 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
         self._opened_episodes: set[int] = set()
         self._runner_driven = False
         self._record_history: dict[int, dict[int, EpisodeRecord]] = {}
-        self._written_records: set[tuple[int, int]] = set()
+        self._written_records: dict[tuple[int, int], list[str]] = {}
         self._recorded_rows: dict[str, RecordedTopic] = {}
         self._unresolved_types: set[str] = set()
 
@@ -921,7 +921,7 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
         self._record_history.setdefault(int(msg.episode_id), {})[int(outcome_state)] = msg
         if msg.episode_id not in self._seen_episodes and outcome_state == EpisodeRecord.RUNNING:
             self._begin_episode(msg.episode_id, source="episode_record")
-        self._ingest_record(msg)
+        self._ingest_record(msg, live=True)
         if outcome_state in _TERMINAL_OUTCOMES and not self._runner_driven and int(msg.episode_id) == self.current_sim_episode_id:
             self._close_current_writer()
             self._warn_unmatched_rules()
@@ -932,12 +932,13 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
         if int(msg.episode_id) == self.current_sim_episode_id and int(msg.episode_id) in self._seen_episodes:
             self._ingest_record(msg, replay_before_ns=_running_ns(self._record_history[int(msg.episode_id)]))
 
-    def _ingest_record(self, msg: EpisodeRecord, replay_before_ns: int | None = None):
-        """Write one record of the current episode once, at its RUNNING stamp when it arrives after the episode began."""
+    def _ingest_record(self, msg: EpisodeRecord, replay_before_ns: int | None = None, *, live: bool = False):
+        """Write one record of the current episode once, a live one again when its integrity reasons changed, at its RUNNING stamp when it arrives after the episode began."""
         key = (int(msg.episode_id), int(msg.outcome_state))
-        if key in self._written_records or int(msg.episode_id) != self.current_sim_episode_id:
+        integrity = list(msg.integrity)
+        if int(msg.episode_id) != self.current_sim_episode_id or (key in self._written_records and not (live and integrity != self._written_records[key])):
             return
-        self._written_records.add(key)
+        self._written_records[key] = integrity
         self._update_metadata_from_episode(msg)
         if msg.world:
             self._snapshot_world(msg.world)

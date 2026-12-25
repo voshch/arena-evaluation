@@ -14,6 +14,7 @@ from rclpy.parameter import Parameter
 from arena_runtime_msgs.msg import EpisodeRecord
 
 from arena_evaluation.ingestion.recorder import DataRecorderNode
+from arena_evaluation.storage.manifest import MetadataWriter
 
 
 @pytest.fixture
@@ -33,6 +34,24 @@ def _record(episode_id: int, outcome_state: int, *integrity: str) -> EpisodeReco
 
 def _yaml_integrity(node: DataRecorderNode) -> list[str]:
     return yaml.safe_load(node.current_metadata_path.read_text())["integrity"]
+
+
+def test_recorder_yaml_follows_integrity_reasons_as_they_accrue(recorder_node: DataRecorderNode) -> None:
+    recorder_node.episode_record_callback(_record(3, EpisodeRecord.RUNNING))
+    assert _yaml_integrity(recorder_node) == []
+
+    recorder_node.episode_record_callback(_record(3, EpisodeRecord.RUNNING, "robot jackal spawned by hand"))
+    assert _yaml_integrity(recorder_node) == ["robot jackal spawned by hand"]
+
+    recorder_node.episode_record_callback(_record(3, EpisodeRecord.SUCCESS, "robot jackal spawned by hand", "task parameters changed mid-episode"))
+    assert _yaml_integrity(recorder_node) == ["robot jackal spawned by hand", "task parameters changed mid-episode"]
+    assert MetadataWriter.read(recorder_node.current_metadata_path).integrity == ["robot jackal spawned by hand", "task parameters changed mid-episode"]
+
+
+def test_a_replayed_record_does_not_take_back_a_live_reason(recorder_node: DataRecorderNode) -> None:
+    recorder_node.episode_record_callback(_record(3, EpisodeRecord.RUNNING, "robot jackal spawned by hand"))
+    recorder_node.episode_record_history_callback(_record(3, EpisodeRecord.RUNNING))
+    assert _yaml_integrity(recorder_node) == ["robot jackal spawned by hand"]
 
 
 def test_recorder_keeps_integrity_reasons_arriving_after_stop(
