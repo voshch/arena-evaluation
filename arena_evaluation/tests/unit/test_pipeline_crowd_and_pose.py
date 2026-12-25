@@ -46,3 +46,8 @@ def test_pose_frame_is_none_without_a_ground_truth_transform_of_the_robot() -> N
 def test_pose_frame_is_none_when_the_window_excludes_every_row() -> None:
     tf_gt = pl.DataFrame({"t_ns": [1, 2], "parent_frame": ["map", "map"], "child_frame": ["env_0/jackal/base_link"] * 2})
     assert pose_frame(tf_gt, (10, 20), "env_0_jackal", BASE) is None
+
+
+def test_pose_frame_ignores_null_frame_ids() -> None:
+    tf_gt = pl.DataFrame({"t_ns": [1, 2, 3], "parent_frame": [None, None, "map"], "child_frame": ["env_0/jackal/base_link"] * 3})
+    assert pose_frame(tf_gt, (None, None), "env_0_jackal", BASE) == "map"
