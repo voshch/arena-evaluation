@@ -62,15 +62,6 @@ stages:
   config:
     scenario:
       file: default
-- name: scenario_empty
-  map: map_empty
-  robot: jackal
-  episodes: 1
-  tm_robots: scenario
-  tm_obstacles: scenario
-  config:
-    scenario:
-      file: empty
 - name: scenario_evacuation
   map: map_empty
   robot: jackal
@@ -89,15 +80,6 @@ stages:
   config:
     scenario:
       file: highly_social
-- name: scenario_marl
-  map: map_empty
-  robot: jackal
-  episodes: 1
-  tm_robots: scenario
-  tm_obstacles: scenario
-  config:
-    scenario:
-      file: marl
 - name: random
   map: map_empty
   robot: jackal
