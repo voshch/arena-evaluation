@@ -342,6 +342,8 @@ def _signature(
 
 
 def public_host(host: str) -> str:
+    if os.environ.get("ARENA_ISOLATED") == "1":
+        return DEFAULT_HOST
     return socket.gethostname() if host in _WILDCARD_HOSTS else host
 
 
@@ -601,6 +603,8 @@ def _held_problem(host: str, port: int, data_root: pathlib.Path) -> str | None:
 
 def port_problem(host: str, port: int, data_root: pathlib.Path) -> str | None:
     """Why the dashboard cannot serve data_root on host:port, None when the port is free or a dashboard of data_root holds it."""
+    if os.environ.get("ARENA_ISOLATED") == "1":
+        return _held_problem(host, port, data_root.resolve()) if probe(host, port) else None
     with socket.socket(socket.AF_INET) as sock:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
@@ -610,6 +614,13 @@ def port_problem(host: str, port: int, data_root: pathlib.Path) -> str | None:
                 return f"cannot listen on {host}:{port}: {exc.strerror}"
             return _held_problem(host, port, data_root.resolve())
     return None
+
+
+def _open_door(port: int) -> int:
+    """`port` or the next one free here and on the host, open to the host's browser on 127.0.0.1."""
+    from arena_bringup.viz_backends import open_doors
+
+    return open_doors(port or DEFAULT_PORT)[0]
 
 
 def _exit_with(server: DashboardServer, pid: int) -> None:
@@ -637,6 +648,10 @@ def serve(
 ) -> int:
     """Serve until interrupted, exit_with is gone or stdin closes (exit_on_eof), printing `viz: <url>` with the bound port once listening; reuse a dashboard of the same data root already on the port."""
     data_root = data_root.resolve()
+    if os.environ.get("ARENA_ISOLATED") == "1" and not exit_on_eof:
+        host = "0.0.0.0"
+        if probe(host, port) is None:
+            port = _open_door(port)
     try:
         server = DashboardServer((host, port), data_root)
     except OSError as exc:

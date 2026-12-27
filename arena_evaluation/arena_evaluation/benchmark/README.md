@@ -252,12 +252,15 @@ server's ROS domain, refused while a runtime or another runner is up there or a 
 it needs is stale (the check of `arena evaluation benchmark`), its console in
 `<data_root>/.web/<run_id>.log`.
 `--port 0` binds a free port and prints it, `--exit-on-eof` stops the server when stdin closes.
+In a container with a network of its own the dashboard is open on the host's `127.0.0.1`, on the next
+free port when the number is taken there.
 
 `arena web` is the hub over all of them: it finds this machine's arena
 containers (the dev container and every fork, by the `ARENA_FORK` in their environment), starts
 `serve --runtime --port 0 --exit-on-eof` inside a container on first use through `docker exec -i`,
 and proxies its pages under `/t/<container>/`. Every machine runs its own hub over its own
-containers; the hub reaches nothing over the network, so the ports a viewer names are the ones on
+containers; it reaches a fork with a network of its own through a socket file in the forks folder both
+mount, so the ports a viewer names are the ones on
 that machine. The hub's root is the Targets
 page: every container with its runtime state, start runtime (with an installed sim and launch
 args), stop runtime, connect, new fork and delete fork (typed name),
