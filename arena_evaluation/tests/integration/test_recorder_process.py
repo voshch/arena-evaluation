@@ -20,6 +20,7 @@ MISSED_NAMESPACE = "/recorder_missed_test/env"
 MISSED_START_S = 40.0
 TICKS = 3000
 RATE_HZ = 1000.0
+PATIENCE_S = 60.0
 RESET_AT_S = 100.0
 ROSTER_HZ = 30.0
 HISTORY_PUBLISHED = "history published"
@@ -70,14 +71,15 @@ def _drive() -> None:
     assert publisher.get_subscription_count() > 0
 
     call(command=RecordEpisode.Request.COMMAND_START, episode_id=0)
-    start = time.monotonic()
+    due = time.monotonic()
     for tick in range(1, TICKS + 1):
         stamp_ns = tick * 1_000_000
         message = Clock()
         message.clock.sec = stamp_ns // 1_000_000_000
         message.clock.nanosec = stamp_ns % 1_000_000_000
         publisher.publish(message)
-        time.sleep(max(0.0, start + tick / RATE_HZ - time.monotonic()))
+        due = max(due + 1.0 / RATE_HZ, time.monotonic())
+        time.sleep(max(0.0, due - time.monotonic()))
     time.sleep(0.5)
     call(
         command=RecordEpisode.Request.COMMAND_STOP,
@@ -97,6 +99,7 @@ def _drive_reset(clock: str) -> None:
     import rclpy.executors
     from arena_evaluation_msgs.srv import RecordEpisode
     from arena_people_msgs.msg import PedestrianFrame
+    from rclpy.duration import Duration
     from rclpy.qos import DurabilityPolicy, QoSProfile
     from rosgraph_msgs.msg import Clock
     from arena_runtime_msgs.msg import EpisodeRecord
@@ -120,7 +123,7 @@ def _drive_reset(clock: str) -> None:
         message = Clock()
         message.clock.sec = stamp_ns // 1_000_000_000
         message.clock.nanosec = stamp_ns % 1_000_000_000
-        clock.publish(message)
+        clock_pub.publish(message)
 
     def roster(name: str) -> None:
         peds.publish(PedestrianFrame(name=[name]))
@@ -133,7 +136,7 @@ def _drive_reset(clock: str) -> None:
         f"{RESET_NAMESPACE}/state/episode",
         QoSProfile(depth=20, durability=DurabilityPolicy.TRANSIENT_LOCAL),
     )
-    clock = node.create_publisher(Clock, "/clock", 10)
+    clock_pub = node.create_publisher(Clock, "/clock", 10)
     peds = node.create_publisher(PedestrianFrame, f"{RESET_NAMESPACE.rsplit('/', 1)[0]}/arena_peds", 10)
 
     record(1, EpisodeRecord.RUNNING)
@@ -154,7 +157,7 @@ def _drive_reset(clock: str) -> None:
     while (
         min(
             records.get_subscription_count(),
-            clock.get_subscription_count(),
+            clock_pub.get_subscription_count(),
             peds.get_subscription_count(),
         )
         == 0
@@ -164,7 +167,7 @@ def _drive_reset(clock: str) -> None:
     assert (
         min(
             records.get_subscription_count(),
-            clock.get_subscription_count(),
+            clock_pub.get_subscription_count(),
             peds.get_subscription_count(),
         )
         > 0
@@ -177,11 +180,13 @@ def _drive_reset(clock: str) -> None:
                 tick(RESET_AT_S)
             roster("previous")
     record(5, EpisodeRecord.RUNNING)
+    assert records.wait_for_all_acked(Duration(seconds=PATIENCE_S))
     call(command=RecordEpisode.Request.COMMAND_START, episode_id=5)
     for step in range(1, 61):
         tick(RESET_AT_S + step / ROSTER_HZ)
         roster("current")
     record(5, EpisodeRecord.SUCCESS)
+    assert records.wait_for_all_acked(Duration(seconds=PATIENCE_S))
     call(
         command=RecordEpisode.Request.COMMAND_STOP,
         episode_id=5,
@@ -200,6 +205,7 @@ def _drive_missed() -> None:
     import rclpy.executors
     from arena_evaluation_msgs.srv import RecordEpisode
     from builtin_interfaces.msg import Time
+    from rclpy.duration import Duration
     from rclpy.qos import DurabilityPolicy, QoSProfile
     from rosgraph_msgs.msg import Clock
     from arena_runtime_msgs.msg import EpisodeRecord
@@ -251,6 +257,7 @@ def _drive_missed() -> None:
         tick(MISSED_START_S + step / ROSTER_HZ)
         time.sleep(1.0 / ROSTER_HZ)
     records.publish(EpisodeRecord(episode_id=7, outcome_state=EpisodeRecord.SUCCESS))
+    assert records.wait_for_all_acked(Duration(seconds=PATIENCE_S))
     for step in range(91, 101):
         tick(MISSED_START_S + step / ROSTER_HZ)
         time.sleep(1.0 / ROSTER_HZ)

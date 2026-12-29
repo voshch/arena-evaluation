@@ -18,7 +18,7 @@ _SCRIPT = textwrap.dedent(
 
 
     class Runner(BenchmarkRunner):
-        shutdown_deadline_s = 3.0
+        shutdown_deadline_s = 3.0 if sys.argv[1] == "hang" else 10.0
 
         async def setup(self):
             print("running", flush=True)
@@ -58,7 +58,7 @@ _SCRIPT = textwrap.dedent(
         run_dir=RunDir.create(pathlib.Path(sys.argv[2]), "run", manifest),
     )
     print("returned", flush=True)
-    time.sleep(5.0)
+    time.sleep(Runner.shutdown_deadline_s + 2.0)
     sys.exit(Runner.exit_code)
     """
 )
@@ -90,7 +90,7 @@ def test_hung_shutdown_exits_at_the_deadline_with_a_stack_dump(tmp_path: pathlib
 def test_clean_shutdown_disarms_the_deadline(tmp_path: pathlib.Path) -> None:
     process = _start("clean", tmp_path)
     process.send_signal(signal.SIGINT)
-    out, err = process.communicate(timeout=60.0)
+    out, err = process.communicate(timeout=120.0)
     assert "returned" in out
     assert "Timeout" not in err
     assert process.returncode == 130

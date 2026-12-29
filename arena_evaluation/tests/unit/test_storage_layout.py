@@ -149,6 +149,16 @@ def test_retiring_keeps_a_current_benchmark_stamp(tmp_path: pathlib.Path) -> Non
     assert (root / "benchmark_layout.yaml").is_file()
 
 
+def _printed_schema_hash(imports: str) -> str:
+    code = f"{imports}\nfrom arena_evaluation.storage.layout import registry_schema_hash\nprint(registry_schema_hash())"
+    return subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout.split()[-1]
+
+
+@pytest.fixture(scope="module")
+def reference_schema_hash() -> str:
+    return _printed_schema_hash("")
+
+
 @pytest.mark.parametrize(
     "imports",
     [
@@ -157,8 +167,5 @@ def test_retiring_keeps_a_current_benchmark_stamp(tmp_path: pathlib.Path) -> Non
         "import arena_evaluation.processing.metrics.performance.search_metrics",
     ],
 )
-def test_the_schema_hash_does_not_depend_on_which_module_registered_the_metrics_first(imports: str) -> None:
-    probe = f"{imports}\nfrom arena_evaluation.storage.layout import registry_schema_hash\nprint(registry_schema_hash())"
-    reference = "from arena_evaluation.storage.layout import registry_schema_hash\nprint(registry_schema_hash())"
-    hashes = [subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout.split()[-1] for code in (probe, reference)]
-    assert hashes[0] == hashes[1]
+def test_the_schema_hash_does_not_depend_on_which_module_registered_the_metrics_first(imports: str, reference_schema_hash: str) -> None:
+    assert _printed_schema_hash(imports) == reference_schema_hash

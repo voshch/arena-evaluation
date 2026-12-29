@@ -130,6 +130,7 @@ def test_h2_merge_runs_references_without_copying_episodes(
 
 def test_h2_declaration_lint_reports_unresolvable_source_and_unknown_column(
     tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """evaluation_lint_declarations passes on shipped declarations and reports planted errors."""
     from arena_evaluation.storage.config_layout import package_config_roots
@@ -149,6 +150,7 @@ def test_h2_declaration_lint_reports_unresolvable_source_and_unknown_column(
     assert clean_report["checked_queries"] == expected_queries
     assert clean_report["checked_plots"] == expected_plots
     assert clean_report["checked_manifests"] == expected_manifests
+    monkeypatch.setattr("arena_evaluation.presentation.lint.package_config_roots", lambda: [])
 
     good_query_dir = run_dir / "analysis" / "queries" / "good_episode_query"
     good_query_dir.mkdir(parents=True, exist_ok=True)

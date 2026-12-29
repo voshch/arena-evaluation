@@ -34,6 +34,7 @@ def test_deep_lint_resolves_bindings_and_flags_each_broken_binding(tmp_path: pat
     config_root = tmp_path / "configs"
     _clean_root(config_root)
     monkeypatch.setattr("arena_evaluation.mcp.lint.package_config_roots", lambda: [config_root])
+    monkeypatch.setattr("arena_evaluation.presentation.lint.package_config_roots", lambda: [])
 
     shallow = schema.evaluation_lint_declarations(run_id=run_dir.name)
     assert shallow["valid"] is True
@@ -102,6 +103,7 @@ def test_deep_lint_skips_evidence_bindings_instead_of_failing_them(tmp_path: pat
         "id: evidence_plot\ntitle: Evidence\ntype: bar\ndata:\n  evidence_id: ev-0123456789ab\nchannels:\n  x: planner\n",
     )
     monkeypatch.setattr("arena_evaluation.mcp.lint.package_config_roots", lambda: [config_root])
+    monkeypatch.setattr("arena_evaluation.presentation.lint.package_config_roots", lambda: [])
 
     report = schema.evaluation_lint_declarations(run_id=run_dir.name, deep=True)
     assert report["valid"] is True
