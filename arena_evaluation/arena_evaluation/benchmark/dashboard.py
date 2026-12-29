@@ -21,6 +21,9 @@ import typing
 import urllib.parse
 import urllib.request
 
+from arena_bringup.branding import without_brand
+from arena_bringup.defaults import resolve_anon
+
 from arena_evaluation.storage.config_layout import find_rendered_reports
 from arena_evaluation.storage.star_schema import has_star_schema
 
@@ -398,7 +401,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         query = urllib.parse.parse_qs(target.query)
         try:
             if not parts or parts[0] in ("runs", "runtime"):
-                self._send(200, "text/html; charset=utf-8", _PAGE.read_bytes())
+                page = _PAGE.read_bytes()
+                self._send(200, "text/html; charset=utf-8", without_brand(page) if resolve_anon() else page)
             elif parts == ["api", "identity"]:
                 self._json(self.dashboard.identity())
             elif parts == ["api", "runs"]:

@@ -260,6 +260,8 @@ it needs is stale (the check of `arena evaluation benchmark`), its console in
 In a container with a network of its own the dashboard is open on the host's `127.0.0.1`, on the next
 free port when the number is taken there.
 
+With `arena settings anon on` every page comes without Arena's name and logo.
+
 `arena web` is the hub over all of them: it finds this machine's arena
 containers (the dev container and every fork, by the `ARENA_FORK` in their environment), starts
 `serve --runtime --port 0 --exit-on-eof` inside a container on first use through `docker exec -i`,
