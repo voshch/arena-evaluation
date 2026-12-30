@@ -939,5 +939,37 @@ def _snapshot_bundle_worlds(bundle_dir: pathlib.Path | None, maps: typing.Iterab
     return copied
 
 
+def played_scenarios(steps: typing.Iterable[Step]) -> list[tuple[str, str]]:
+    """World and scenario of every stage under a scenario task mode, each once."""
+    played: dict[tuple[str, str], None] = {}
+    for step in steps:
+        if any(_SCENARIO_MODE in names.split(",") for names in step.stage.modes.values()):
+            block = (step.stage.config or {}).get(_SCENARIO_MODE)
+            file = block.get("file", "default") if isinstance(block, dict) else "default"
+            played[WorldIdentifier.split_filter(step.stage.map)[0], pathlib.Path(str(file)).stem] = None
+    return list(played)
+
+
+def snapshot_scenarios(steps: typing.Iterable[Step], run_path: pathlib.Path) -> dict[str, dict[str, str]]:
+    """Copy the scenarios the steps play into <run>/worlds, where every lane, a resume and evaluation read them, and return the version of each copy."""
+    from arena_simulation_setup.tree.World import copy_scenario
+    from arena_simulation_setup.tree.World.stored import ScenarioVersion, folder_version
+
+    copies: dict[str, dict[str, str]] = {}
+    for world, scenario in played_scenarios(steps):
+        try:
+            copy = copy_scenario(world, scenario, run_path / "worlds")
+        except (OSError, ValueError) as exc:
+            _log.error(f"no copy of scenario {world}/{scenario} for this run, its episodes will fail: {exc}")
+            continue
+        stored = ScenarioVersion.read(copy)
+        entry = {"version": folder_version(copy), "source": "world folder" if stored is None else "asset store"}
+        if stored is not None:
+            entry |= {"made_for_world": stored.made_for.short, "world": WorldIdentifier(world).resolve_sync().version().short}
+            _log.info(f"scenario {world}/{scenario} comes from the asset store, version {entry['version']}")
+        copies[f"{world}/{scenario}"] = entry
+    return copies
+
+
 def _all_steps(contest: Contest, suite: Suite, scale_episodes: float) -> list[Step]:
     return _all_steps_grid(suite, contest, scale_episodes, record_root=None)

@@ -353,6 +353,7 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
         self.world_lighting = str(handles["world.lighting"].value)
         self.kg_derive = str(handles["kg.derive"].value)
         self._snapshot_worlds: set[str] = set()
+        self._snapshot_scenarios: set[tuple[str, str]] = set()
 
         env_namespace = self.get_namespace().strip("/")
         self.env_ns_root = f"/{env_namespace}" if env_namespace else ""
@@ -942,6 +943,7 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
         self._update_metadata_from_episode(msg)
         if msg.world:
             self._snapshot_world(msg.world)
+            self._snapshot_scenario(msg)
 
         env_namespace = self.get_namespace().strip("/")
         topic = f"/{env_namespace}/state/episode" if env_namespace else "/state/episode"
@@ -1285,6 +1287,29 @@ class DataRecorderNode(ROSParamServer, EpisodeWriter):
             name=f"world_snapshot_{name}",
             daemon=True,
         ).start()
+
+    def _snapshot_scenario(self, msg: EpisodeRecord) -> None:
+        """Copy the scenario an episode plays into run_dir/worlds/<world>/scenarios/<name>, once per run, off the callback thread."""
+        if not any("scenario" in names for names in decode_modes(msg.modes).values()):
+            return
+        from arena_simulation_setup.tree.World import WorldIdentifier
+
+        from arena_evaluation.processing.metrics.edge_case.provenance import scenario_file
+
+        name = scenario_file(decode_modes(msg.modes), self._record_params(msg), msg.task_layer)
+        key = (WorldIdentifier.split_filter(msg.world)[0], name or "")
+        if not name or key in self._snapshot_scenarios:
+            return
+        self._snapshot_scenarios.add(key)
+        threading.Thread(target=self._write_scenario_snapshot, args=key, name=f"scenario_snapshot_{name}", daemon=True).start()
+
+    def _write_scenario_snapshot(self, world: str, name: str) -> None:
+        from arena_simulation_setup.tree.World import copy_scenario
+
+        try:
+            self._log_info(f"Scenario copy: {copy_scenario(world, name, self.run_dir / 'worlds')}")
+        except Exception as e:
+            self._log_error(f"Failed to copy scenario {world}/{name}: {e}")
 
     def _write_world_snapshot(self, name: str, level_filter: set[str] | None) -> None:
         from arena_simulation_setup.tree.World import WorldIdentifier, save_snapshot

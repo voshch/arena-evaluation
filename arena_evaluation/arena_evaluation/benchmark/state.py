@@ -119,6 +119,7 @@ class Manifest:
     physics: str | None = None
     suite_provenance: dict | None = None
     contest_provenance: dict | None = None
+    scenarios: dict | None = None
 
     def to_yaml(self) -> str:
         return yaml.dump(dataclasses.asdict(self), allow_unicode=True, sort_keys=False)
@@ -552,6 +553,20 @@ class RunDir:
         state = StateFile.open(path, lane)
         progress = ProgressLog(path / f"progress.{lane}.csv")
         return cls(path, manifest, state, progress, lane)
+
+    def record_scenarios(self, scenarios: dict) -> None:
+        """Name the scenario copies this run plays in its manifest, those it names already kept."""
+        manifest_path = self.path / "manifest.yaml"
+        with (self.path / ".manifest.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.manifest = Manifest.from_yaml(manifest_path.read_text())
+            known = self.manifest.scenarios or {}
+            if scenarios.keys() <= known.keys():
+                return
+            self.manifest.scenarios = {**scenarios, **known}
+            tmp = self.path / f".manifest.{os.getpid()}.tmp"
+            tmp.write_text(self.manifest.to_yaml())
+            os.replace(tmp, manifest_path)
 
     def attach_log_handler(self, logger: logging.Logger) -> None:
         handler = logging.FileHandler(self.log_path)
