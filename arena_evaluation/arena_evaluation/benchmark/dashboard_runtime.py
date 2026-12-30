@@ -130,7 +130,7 @@ def _actions() -> dict[str, _Action]:
                 start,
                 "env",
                 {"web_port": 0, "grpc_port": 0},
-                hidden=("memory_limit", "max_rate_hz"),
+                hidden=("memory_limit", "max_rate_hz", "anon"),
             ),
             "view_stop": _Action(stop, "env"),
         }
@@ -440,7 +440,7 @@ class RuntimeBridge:
             raise ControlError(
                 409,
                 "a runtime is up on this ROS domain, the benchmark starts its own",
-                "stop the runtime first (Stop on the Targets page, or arena runtime down)",
+                "stop the runtime first (Stop Runtime on its Runtime page, or arena runtime down)",
             )
         _require_built_interfaces()
         log_dir = data_root / ".web"

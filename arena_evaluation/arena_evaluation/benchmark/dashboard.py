@@ -387,6 +387,14 @@ class DashboardServer(http.server.ThreadingHTTPServer):
         super().shutdown()
 
 
+def encode(body: object) -> bytes:
+    """body as JSON a browser parses, NaN and infinity as null."""
+    try:
+        return json.dumps(body, default=str, allow_nan=False).encode()
+    except ValueError:
+        return json.dumps(json.loads(json.dumps(body, default=str), parse_constant=lambda _: None)).encode()
+
+
 class _Handler(http.server.BaseHTTPRequestHandler):
     @property
     def dashboard(self) -> DashboardServer:
@@ -536,7 +544,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             sent = time.monotonic()
 
     def _json(self, body: object, code: int = 200) -> None:
-        self._send(code, "application/json", json.dumps(body, default=str).encode())
+        self._send(code, "application/json", encode(body))
 
     def _send(self, code: int, content_type: str, body: bytes) -> None:
         self.send_response(code)
@@ -575,7 +583,7 @@ def shutdown_runtime() -> dict[str, typing.Any]:
     """Stop this container's runtime with the arena CLI, which owns it; this dashboard is not part of that process tree."""
     try:
         done = subprocess.run(
-            ["arena", "runtime", "down"],
+            ["bash", "-c", 'source "$ARENA_WS_DIR/source" > /dev/null 2>&1; arena runtime down'],
             capture_output=True,
             text=True,
             timeout=180,
