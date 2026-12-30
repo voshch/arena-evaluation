@@ -1,6 +1,6 @@
 id: tti_min_interval
 type: interval
-title: Minimum Time to Intrusion (TTI) by Local Planner and World (cluster bootstrap 95% CI)
+title: Minimum Time to Intrusion (TTI) by Local Planner and World (95% t interval over seeds)
 layout_group: safety
 data:
   computation: cluster_bootstrap_ci

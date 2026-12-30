@@ -989,7 +989,7 @@ _PROCEDURES: dict[str, ProcedureSpec] = {
         ),
         (
             "compare",
-            "Paired planner comparison with cluster-bootstrap CI, exclusion counts, and a typed reason when the cell has no complete pair.",
+            "Paired planner comparison with cluster-robust t interval, exclusion counts, and a typed reason when the cell has no complete pair.",
             CompareParams,
             _run_compare,
         ),

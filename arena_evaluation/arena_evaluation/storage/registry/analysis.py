@@ -159,8 +159,8 @@ class PairedDiffAnalysis(Table, name="paired_diff", kind=TableKind.ANALYSIS):
         unit="metric_unit",
         description="Mean treatment minus control delta.",
     )
-    ci_low = Column(pl.Float64, unit="metric_unit", description="Lower bootstrap CI bound.")
-    ci_high = Column(pl.Float64, unit="metric_unit", description="Upper bootstrap CI bound.")
+    ci_low = Column(pl.Float64, unit="metric_unit", description="Lower t interval bound.")
+    ci_high = Column(pl.Float64, unit="metric_unit", description="Upper t interval bound.")
     p_value = Column(pl.Float64, unit="1", description="Two-sided shifted-null p-value.")
     n_clusters = Column(pl.Int64, required=True, description="Cluster count.")
 
@@ -209,8 +209,8 @@ class ClusterBootstrapCIAnalysis(Table, name="cluster_bootstrap_ci", kind=TableK
     metric = Column(pl.String, required=True, description="Metric name.")
     unit = Column(pl.String, description="Metric unit from dim_metrics.")
     estimate = Column(pl.Float64, unit="metric_unit", description="Cluster-mean point estimate.")
-    ci_low = Column(pl.Float64, unit="metric_unit", description="Lower bootstrap CI bound.")
-    ci_high = Column(pl.Float64, unit="metric_unit", description="Upper bootstrap CI bound.")
-    se = Column(pl.Float64, unit="metric_unit", description="Bootstrap standard error.")
+    ci_low = Column(pl.Float64, unit="metric_unit", description="Lower t interval bound.")
+    ci_high = Column(pl.Float64, unit="metric_unit", description="Upper t interval bound.")
+    se = Column(pl.Float64, unit="metric_unit", description="Cluster-robust standard error.")
     n_clusters = Column(pl.Int64, required=True, description="Cluster count.")
     n_observations = Column(pl.Int64, required=True, description="Total observation count.")

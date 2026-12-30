@@ -914,14 +914,14 @@ _COMPUTATION_SPECS: tuple[_ComputationSpec, ...] = (
         PairedDiffParams,
         PairedDiffAnalysis,
         _compute_paired_diff,
-        "Cluster-paired treatment minus control difference with bootstrap CI and p-value.",
+        "Cluster-paired treatment minus control difference with cluster-robust t interval and bootstrap p-value.",
     ),
     (
         "cluster_bootstrap_ci",
         ClusterBootstrapCIParams,
         ClusterBootstrapCIAnalysis,
         _compute_cluster_bootstrap_ci,
-        "Cluster-bootstrap confidence interval per group using Layer 3 stats.",
+        "Cluster-robust t interval per group using Layer 3 stats.",
     ),
     (
         "series_profile",
