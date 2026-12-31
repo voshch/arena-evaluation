@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import pathlib
+import re
 import socket
 import subprocess
 import sys
@@ -19,6 +20,7 @@ import urllib.request
 from collections.abc import Iterator
 
 import pytest
+from arena_bringup.branding import without_brand
 from arena_runtime.env.task_layer import encode_modes
 
 from arena_evaluation.benchmark import dashboard, runner
@@ -309,6 +311,20 @@ def test_api_serves_identity_runs_detail_live_progress_log_and_page(server: dash
     assert progress["n_rows"] == 2 and [row["episode_id"] for row in progress["rows"]] == ["1"]
     assert logs == {"runner.log": ["line two", "line three"]}
     assert status == 200 and b"<title>Arena Benchmarks</title>" in page
+
+
+def test_answers_are_json_a_browser_parses():
+    assert dashboard.encode({"dt": float("nan"), "rtf": [float("inf"), 1.5]}) == b'{"dt": null, "rtf": [null, 1.5]}'
+
+
+def test_page_loads_nothing_from_outside_and_anon_drops_the_whole_brand():
+    page = pathlib.Path(dashboard.__file__).with_name("dashboard.html").read_bytes()
+    plain = without_brand(page)
+
+    for sign in (b"Arena Web", b'id="arena-mark"', b"@font-face", b"image/svg+xml;base64", b"--red: light-dark"):
+        assert sign in page and sign not in plain
+    assert b"use strict" in plain and b"color-scheme" in plain
+    assert set(re.findall(rb"(?:https?:)?//[\w.]+\.\w+", re.sub(rb"base64,[\w+/=]+", b"", page))) == {b"http://www.w3.org"}
 
 
 def test_runtime_endpoints_need_the_runtime_flag_and_the_control_header(

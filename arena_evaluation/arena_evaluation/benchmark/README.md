@@ -224,7 +224,8 @@ runner.run()
 
 `arena evaluation serve` serves a live web page of every run under the data root, read from the
 run dirs alone, so it shows shared runs, runs on other ROS domains and dead runs alike. The run
-page has the step grid (contestant by stage, colored by status), each lane's busy envs with their
+page has the step grid (contestant by stage, each status with its own sign and color, failed steps
+hatched), each lane's busy envs with their
 episode and wall and sim time, failed steps, episodes per minute over the last 10 minutes (the run's
 age while it is younger, at least 1 minute) with an ETA, the newest episodes and the runner log tail. Clicking a grid cell
 limits the newest episodes to that step. It updates through a server-sent event stream
@@ -260,14 +261,22 @@ it needs is stale (the check of `arena evaluation benchmark`), its console in
 In a container with a network of its own the dashboard is open on the host's `127.0.0.1`, on the next
 free port when the number is taken there.
 
+Every page is laid out in docked panes. The button in a pane's title bar or a double click on the bar
+maximizes it, the same or Escape brings it back, and the other panes keep running with their scroll
+positions and half filled forms. On a phone the panes are stacked and only the runner log has the
+button. The page follows the browser's light or dark setting and loads nothing from the internet: its
+lettering, Space Grotesk (SIL Open Font License 1.1), is embedded.
+
+With `arena settings anon on` every page comes without Arena's name and logo.
+
 `arena web` is the hub over all of them: it finds this machine's arena
 containers (the dev container and every fork, by the `ARENA_FORK` in their environment), starts
 `serve --runtime --port 0 --exit-on-eof` inside a container on first use through `docker exec -i`,
 and proxies its pages under `/t/<container>/`. Every machine runs its own hub over its own
 containers; it reaches a fork with a network of its own through a socket file in the forks folder both
 mount, so the ports a viewer names are the ones on
-that machine. The hub's root is the Targets
-page: every container with its runtime state, start runtime (with an installed sim and launch
+that machine. Its pages list every container on the left, on a narrow screen in a menu. The hub's
+root is the All Runtimes page: every container with its runtime state, start runtime (with an installed sim and launch
 args), stop runtime, connect, new fork and delete fork (typed name),
 all run in the containers with the arena CLI and
 listed under Activity with their output as it arrives. A row opens its target's runtime page,
@@ -301,7 +310,7 @@ that path.
 
 | arena web endpoint | Returns |
 |---|---|
-| `/` | The Targets page |
+| `/` | The All Runtimes page |
 | `/t/<container>/...` | The target's dashboard (`/t/dev/`, `/t/myfork/runtime`) |
 | `/hub/targets` | Containers with dashboard state and runtime snapshot, docker errors, busy targets |
 | `/hub/activity` | The last 50 hub actions with their output |
