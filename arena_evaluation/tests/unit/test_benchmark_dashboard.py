@@ -78,6 +78,12 @@ def _record(outcome: int, info: str = "") -> types.SimpleNamespace:
     )
 
 
+@pytest.fixture(autouse=True)
+def on_the_hosts_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The network of the container the tests run in is none of a test's business."""
+    monkeypatch.delenv("ARENA_ISOLATED", raising=False)
+
+
 @pytest.fixture
 def run_dir(tmp_path: pathlib.Path) -> RunDir:
     run = RunDir.create(
