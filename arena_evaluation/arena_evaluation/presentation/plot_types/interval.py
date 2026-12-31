@@ -160,19 +160,20 @@ class IntervalRenderer(BasePlotRenderer):
         data = self._plot_data(df)
         positions_by_label = {label: index for index, label in enumerate(dict.fromkeys(data.labels))}
         groups = data.groups_with_indices()
-        dodge = _DODGE_WIDTH if len(groups) > 1 else 0.0
+        step = _DODGE_WIDTH / (len(groups) - 1) if len(groups) > 1 else 0.0
+        cap_half_width = step / 3.0 if len(groups) > 1 else _CAP_HALF_WIDTH
         palette = get_color_palette()
         fig, ax = new_figure()
         for group_index, (group, indices) in enumerate(groups):
-            offset = (group_index - (len(groups) - 1) / 2.0) * dodge
+            offset = (group_index - (len(groups) - 1) / 2.0) * step
             colour = palette_color(palette, group_index)
             positions = [positions_by_label[data.labels[index]] + offset for index in indices]
             values = data.values[indices].astype(float)
             lowers = data.low[indices].astype(float)
             uppers = data.high[indices].astype(float)
             ax.vlines(positions, lowers, uppers, color=colour, linewidth=1.5)
-            caps_left = [position - _CAP_HALF_WIDTH for position in positions]
-            caps_right = [position + _CAP_HALF_WIDTH for position in positions]
+            caps_left = [position - cap_half_width for position in positions]
+            caps_right = [position + cap_half_width for position in positions]
             for bound_values in (lowers, uppers):
                 ax.hlines(
                     bound_values,
