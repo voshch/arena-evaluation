@@ -157,6 +157,11 @@ A shutdown that hangs exits at 81 s with a stack dump on stderr.
 requested, whatever the episode outcomes were. It is the wedge check behind
 `arena planners test --preflight`.
 
+Before anything else a run copies every scenario its stages play, agent files included, to
+`<run>/worlds/<world>/scenarios/<name>` and names each copy with its version and source under
+`scenarios` in `manifest.yaml`. Every lane, a resume and evaluation read that copy, so a change in
+the world's folder or on the asset store does not reach a run that has begun.
+
 A run first fetches the assets its cells' worlds and scenarios reference and the models a
 stage's `config` names (`random`'s `dynamic`, `static` and `interactive`), so their download
 counts against no spawn budget and no `env.bootstrap_timeout`. A group without `models` takes the

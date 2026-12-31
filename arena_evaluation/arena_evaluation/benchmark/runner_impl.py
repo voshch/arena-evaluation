@@ -891,7 +891,7 @@ class _RunnerEnvMixin(_RunnerHost):
     def _arena_env(self) -> dict[str, str]:
         ros_log_dir = self._run_dir.ros_log_dir
         ros_log_dir.mkdir(parents=True, exist_ok=True)
-        proc_env = {**os.environ, "ROS_LOG_DIR": str(ros_log_dir)}
+        proc_env = {**os.environ, "ROS_LOG_DIR": str(ros_log_dir), "ARENA_SCENARIO_PATH": str(self._run_dir.path / "worlds")}
         if self._suite_bundle_dir is not None:
             worlds_dir = self._suite_bundle_dir / "worlds"
             if worlds_dir.is_dir():

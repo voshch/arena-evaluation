@@ -437,6 +437,7 @@ def cli_main(argv: list[str] | None = None) -> int:
     )
     runner_plan._snapshot_bundle_worlds(suite_bundle_dir, (step.stage.map for step in steps), run_dir.path)
     run_dir.attach_log_handler(logging.getLogger())
+    run_dir.record_scenarios(runner_plan.snapshot_scenarios(steps, run_dir.path))
     if lane is not None:
         run_dir.pid_path.write_text(f"{os.getpid()}\n")
     profiler = None

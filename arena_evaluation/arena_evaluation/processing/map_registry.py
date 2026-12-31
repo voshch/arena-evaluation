@@ -43,7 +43,7 @@ class MapRegistry:
 
         bare, level_filter = WorldIdentifier.split_filter(map_name)
         run_world = pathlib.Path(run_dir) / "worlds" / bare if run_dir is not None else None
-        view = WorldView(run_world) if run_world is not None and run_world.is_dir() else WorldIdentifier(bare).resolve_sync()
+        view = WorldView(run_world) if run_world is not None and (run_world / "world.yaml").is_file() else WorldIdentifier(bare).resolve_sync()
         if (view.path / "assets").is_dir():
             asset_view = view
         else:
