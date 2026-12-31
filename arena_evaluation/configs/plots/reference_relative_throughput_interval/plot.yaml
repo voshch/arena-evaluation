@@ -1,6 +1,6 @@
 id: reference_relative_throughput_interval
 type: interval
-title: Relative Throughput by Local Planner and World (Reference-Only, cluster bootstrap 95% CI)
+title: Relative Throughput by Local Planner and World (Reference-Only, 95% t interval over seeds)
 layout_group: reference
 data:
   computation: cluster_bootstrap_ci

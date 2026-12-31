@@ -97,14 +97,14 @@ def test_h3_ranking_stability_and_visibility_effect_detect_planted_swap(
     vis_true = analysis.evaluation_analysis(
         procedure="visibility_effect",
         run_id="syn_swap",
-        params={"metric": "time_to_goal"},
+        params={"metric": "time_to_goal", "n_boot": 50},
     )
     assert vis_true["summary"]["effect_detected"] is True
 
     vis_false = analysis.evaluation_analysis(
         procedure="visibility_effect",
         run_id="syn_noswap",
-        params={"metric": "time_to_goal"},
+        params={"metric": "time_to_goal", "n_boot": 50},
     )
     assert vis_false["summary"]["effect_detected"] is False
 

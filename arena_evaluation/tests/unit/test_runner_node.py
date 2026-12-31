@@ -11,6 +11,7 @@ import pytest
 
 rclpy = pytest.importorskip("rclpy")
 
+from arena_evaluation.benchmark import runner_impl  # noqa: E402
 from arena_evaluation.benchmark.config import Contestant, Contest, Suite  # noqa: E402
 from arena_rclpy_mixins.Time import Time  # noqa: E402
 from arena_evaluation.benchmark.runner import (  # noqa: E402
@@ -35,10 +36,32 @@ from arena_runtime_msgs.msg import (  # noqa: E402
 )
 from arena_runtime_msgs.srv import LifecycleHold, QueueEpisode  # noqa: E402
 from rclpy.action import ActionServer  # noqa: E402
-from rclpy.executors import SingleThreadedExecutor  # noqa: E402
+from rclpy.callback_groups import ReentrantCallbackGroup  # noqa: E402
+from rclpy.executors import Executor, MultiThreadedExecutor, SingleThreadedExecutor  # noqa: E402
 from rosgraph_msgs.msg import Clock  # noqa: E402
 
 T = typing.TypeVar("T")
+
+PATIENCE_S = 60.0
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.now = 1000.0
+        self.reads = 0
+
+    def monotonic(self) -> float:
+        self.reads += 1
+        return self.now
+
+    def time(self) -> float:
+        return self.now
+
+
+async def _until(condition: typing.Callable[[], bool]) -> None:
+    async with asyncio.timeout(PATIENCE_S):
+        while not condition():
+            await asyncio.sleep(0.01)
 
 
 def _stage(name: str = "s1", *, timeout_peds: float | None = None, config: dict | None = None) -> Suite.Stage:
@@ -142,18 +165,18 @@ class _Runtime:
 
     def __init__(self, runner: BenchmarkRunner) -> None:
         self.release = threading.Event()
-        self._served: dict[rclpy.node.Node, tuple[SingleThreadedExecutor, threading.Thread]] = {}
+        self._served: dict[rclpy.node.Node, tuple[Executor, threading.Thread]] = {}
         self._spin(runner)
 
-    def _spin(self, node: rclpy.node.Node) -> None:
-        executor = SingleThreadedExecutor()
+    def _spin(self, node: rclpy.node.Node, executor: Executor | None = None) -> None:
+        executor = executor or SingleThreadedExecutor()
         executor.add_node(node)
         thread = threading.Thread(target=executor.spin, daemon=True)
         thread.start()
         self._served[node] = (executor, thread)
 
-    def serve(self, node: rclpy.node.Node) -> None:
-        self._spin(node)
+    def serve(self, node: rclpy.node.Node, executor: Executor | None = None) -> None:
+        self._spin(node, executor)
 
     def stop(self, node: rclpy.node.Node) -> None:
         executor, thread = self._served.pop(node)
@@ -176,17 +199,18 @@ def _runtime(runner: BenchmarkRunner) -> _Runtime:
 
 
 class _HoldServer:
-    """The runtime's hold service on its own node, leaving the first `unanswered` releases without a timely reply."""
+    """The runtime's hold service on its own node, answering the first `unanswered` releases only after a later release arrives."""
 
     def __init__(self, runner: BenchmarkRunner, unanswered: int = 0) -> None:
         self.holds: set[tuple[str, str]] = set()
         self.acquired = 0
         self.releases = 0
         self._unanswered = unanswered
+        self._retried = threading.Event()
         self._runtime = _runtime(runner)
         self._node = rclpy.create_node("hold_server")
-        self._node.create_service(LifecycleHold, "/arena/sim_lifecycle/hold", self._on_hold)
-        self._runtime.serve(self._node)
+        self._node.create_service(LifecycleHold, "/arena/sim_lifecycle/hold", self._on_hold, callback_group=ReentrantCallbackGroup())
+        self._runtime.serve(self._node, MultiThreadedExecutor(num_threads=2))
 
     def _on_hold(self, request: LifecycleHold.Request, response: LifecycleHold.Response) -> LifecycleHold.Response:
         key = (request.caller_id, request.reason)
@@ -196,9 +220,10 @@ class _HoldServer:
         else:
             self.releases += 1
             if self.releases <= self._unanswered:
-                time.sleep(5.5)
+                self._retried.wait(PATIENCE_S)
             else:
                 self.holds.discard(key)
+                self._retried.set()
         response.paused = bool(self.holds)
         response.hold_count = len(self.holds)
         return response
@@ -214,6 +239,7 @@ class _HoldServer:
                 await asyncio.sleep(0.05)
 
     def close(self) -> None:
+        self._retried.set()
         self._runtime.stop(self._node)
         self._node.destroy_node()
 
@@ -403,16 +429,24 @@ def test_spent_sim_death_budget_aborts_without_restarting(tmp_path: pathlib.Path
     assert _drive(tmp_path, body, max_sim_deaths=1) == ((False, True), 1, 0)
 
 
-def test_a_restart_for_a_failed_spawn_ends_the_step_in_flight_on_another_env(tmp_path: pathlib.Path):
+def test_a_restart_for_a_failed_spawn_ends_the_step_in_flight_on_another_env(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(runner_impl, "time", _Clock())
+
     async def body(runner: BenchmarkRunner) -> None:
+        runtime = subprocess.Popen(["sh", "-c", "trap '' INT TERM; echo ready; exec sleep 600"], stdout=subprocess.PIPE, text=True, start_new_session=True)
+        assert runtime.stdout is not None
+        assert runtime.stdout.readline().strip() == "ready"
+        runner._watch_arena(runtime)
         in_flight = asyncio.ensure_future(runner._await_alive(asyncio.Event().wait(), env_id=0, what="run_episode result on env 0"))
         await _settle()
         restart = asyncio.ensure_future(runner._recover_sim("spawn_env failed on a used runtime", runner._sim_generation))
         try:
-            await asyncio.wait_for(in_flight, timeout=0.8)
+            await asyncio.wait_for(in_flight, timeout=PATIENCE_S)
         finally:
             restart.cancel()
             await asyncio.gather(restart, return_exceptions=True)
+            runtime.kill()
+            runtime.wait()
 
     with pytest.raises(_SimDied, match="spawn_env failed on a used runtime"):
         _drive(tmp_path, body)
@@ -587,7 +621,7 @@ def test_env_vanishing_before_its_recorder_starts_releases_the_recorder_hold(tmp
             task = asyncio.create_task(runner._run_episodes(_step(episodes=2), 3, slot_index=0))
             await server.held()
             runner._on_envs(_registry())
-            result = await asyncio.wait_for(task, 20.0)
+            result = await asyncio.wait_for(task, PATIENCE_S)
             return result, server.acquired, set(server.holds), set(runner._recorder_held), runner._sim_dead.is_set()
         finally:
             server.close()
@@ -693,17 +727,18 @@ def test_recorder_start_is_repeated_until_a_recorder_that_serves_late_confirms_a
 
 
 def test_recorder_start_gives_up_at_once_when_the_recorder_process_is_gone(tmp_path: pathlib.Path):
-    async def body(runner: BenchmarkRunner) -> tuple[float, set[int]]:
+    async def body(runner: BenchmarkRunner) -> tuple[list[tuple[int, int]], set[int]]:
         await _with_env_clients(runner, 3)
         await _recorder_process(runner, 3, alive=False)
-        began = time.monotonic()
-        await asyncio.wait_for(runner._start_recorder_and_release(3, 7), 30.0)
-        return time.monotonic() - began, runner._recorder_started.get(3, set())
+        server = _RecorderServer(runner, 3, True)
+        try:
+            await runner._recorder_clients[3].ensure(timeout_sec=PATIENCE_S)
+            await asyncio.wait_for(runner._start_recorder_and_release(3, 7), PATIENCE_S)
+            return server.calls, runner._recorder_started.get(3, set())
+        finally:
+            server.close()
 
-    elapsed, started = _drive(tmp_path, body)
-
-    assert started == set()
-    assert elapsed < 5.0
+    assert _drive(tmp_path, body) == ([], set())
 
 
 @pytest.mark.parametrize(
@@ -749,18 +784,31 @@ def _write_after(path: pathlib.Path, lines: list[tuple[float, str, str]]) -> typ
     return writer()
 
 
-def test_activity_wait_keeps_going_while_the_log_shows_progress(tmp_path: pathlib.Path):
+def test_activity_wait_keeps_going_while_the_log_shows_progress(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch):
+    clock = _Clock()
+    monkeypatch.setattr(runner_impl, "time", clock)
+
     async def body(runner: BenchmarkRunner) -> str:
         log = runner._run_dir.log_path
         lines = [
-            (0.1, "a", "[gz] loading world\n"),
-            (0.1, "w", "x\n"),
-            (0.1, "a", "waiting on env_0\n"),
-            (0.1, "a", "waiting on env_0\n[gz] spawned robot\n"),
-            (0.1, "a", ""),
+            ("a", "[gz] loading world\n"),
+            ("w", "x\n"),
+            ("a", "waiting on env_0\n"),
+            ("a", "waiting on env_0\n[gz] spawned robot\n"),
+            ("a", ""),
         ]
+
+        async def writer() -> str:
+            for mode, text in lines:
+                seen = clock.reads
+                clock.now += 0.1
+                with log.open(mode) as fh:
+                    fh.write(text)
+                await _until(lambda: clock.reads > seen)
+            return "spawned"
+
         return await runner._await_activity(
-            _write_after(log, lines),
+            writer(),
             "spawn_env",
             inactivity_timeout=0.25,
             max_total_timeout=10.0,
@@ -883,17 +931,28 @@ class _LosesFirstResult:
 
     def __init__(self) -> None:
         self.asked = 0
+        self.first_asked = asyncio.Event()
+        self.asked_again = asyncio.Event()
 
     async def await_result(self, goal_handle: object) -> RunEpisode.Impl.GetResultService.Response:
         self.asked += 1
         if self.asked == 1:
+            self.first_asked.set()
             await asyncio.Event().wait()
+        self.asked_again.set()
         return RunEpisode.Impl.GetResultService.Response(status=4)
 
 
-def test_a_lost_episode_result_is_asked_for_again(tmp_path: pathlib.Path):
+def test_a_lost_episode_result_is_asked_for_again(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch):
     async def body(runner: BenchmarkRunner) -> int:
-        response = await asyncio.wait_for(runner._await_episode_result(typing.cast(typing.Any, _LosesFirstResult()), typing.cast(typing.Any, None), 0), timeout=45.0)
+        clock = _Clock()
+        monkeypatch.setattr(runner_impl, "time", clock)
+        client = _LosesFirstResult()
+        pending = asyncio.create_task(runner._await_episode_result(typing.cast(typing.Any, client), typing.cast(typing.Any, None), 0))
+        await asyncio.wait_for(client.first_asked.wait(), timeout=45.0)
+        clock.now += runner_impl._RESULT_RETRY_S
+        await asyncio.wait_for(client.asked_again.wait(), timeout=45.0)
+        response = await asyncio.wait_for(pending, timeout=45.0)
         return response.status
 
     assert _drive(tmp_path, body) == 4

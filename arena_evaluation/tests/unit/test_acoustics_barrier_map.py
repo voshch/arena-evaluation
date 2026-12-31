@@ -197,15 +197,14 @@ def _large_world() -> tuple[list[WallSegment], list[DoorOpening]]:
 
 
 def _elapsed_derivation(walls: list[WallSegment], doors: list[DoorOpening]) -> float:
-    started = time.perf_counter()
+    started = time.thread_time()
     derive_barrier_map(walls=walls, doors=doors)
-    return time.perf_counter() - started
+    return time.thread_time() - started
 
 
 def test_door_mask_derivation_is_fast_on_a_large_world():
     walls, doors = _large_world()
 
-    # Best of three wall-clock runs so a loaded CI box does not flake the coarse bound.
     elapsed_s = min(_elapsed_derivation(walls, doors) for _ in range(3))
     barrier_map = derive_barrier_map(walls=walls, doors=doors)
 

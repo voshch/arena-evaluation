@@ -137,7 +137,7 @@ class ViolinRenderer(BasePlotRenderer):
         else:
             sns.violinplot(data=pdf, y=y_col, inner="box", ax=ax, color=palette_color(palette, 0))
 
-        if axis_col and pdf[axis_col].nunique() > 6:
+        if axis_col and pd.Series(pdf[axis_col]).nunique() > 6:
             ax.tick_params(axis="x", rotation=30)
         y_label = self._label(y_col)
         finish_axes(

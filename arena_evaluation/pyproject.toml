@@ -3,30 +3,30 @@ name = "arena_evaluation"
 version = "1.0.0"
 dependencies = [
     "attrs",
-    "dtaidistance",
-    "jinja2",
-    "matplotlib",
-    "mcap",
-    "mcap-ros2-support",
-    "mcp>=2.0",
-    "numpy",
-    "pandas",
-    "pillow",
-    "plotly",
-    "polars",
-    "pyarrow",
-    "pydantic",
-    "pyyaml",
-    "rich",
-    "rosbags>=0.11.3,<0.12",
-    "scipy",
-    "seaborn",
-    "shapely",
+    "dtaidistance~=2.5",
+    "jinja2~=3.1",
+    "matplotlib~=3.11,<3.13",
+    "mcap~=1.7",
+    "mcap-ros2-support~=0.7.0",
+    "mcp~=2.4",
+    "numpy~=2.5",
+    "pandas~=3.1",
+    "pillow>=13.0,<14",
+    "plotly~=7.2",
+    "polars~=2.2",
+    "pyarrow>=27.0,<28",
+    "pydantic~=2.14",
+    "pyyaml>=6.0,<7",
+    "rich>=15.0,<16",
+    "rosbags~=0.11.11",
+    "scipy~=1.18",
+    "seaborn~=0.13.2",
+    "shapely~=2.2",
 ]
 dynamic = ["description", "license", "maintainers", "scripts", "entry-points"]
 
 [project.optional-dependencies]
-test = ["pytest>=7"]
+test = ["pytest~=9.2"]
 # `evaluation perception` only (tracking metrics).
 perception = ["trackers==2.7.1"]
 

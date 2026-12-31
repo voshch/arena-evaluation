@@ -280,7 +280,7 @@ def cluster_bootstrap_ci(
     ci_level: float = 0.95,
     random_seed: int = 42,
 ) -> pl.DataFrame:
-    """Compute cluster-bootstrap confidence intervals (cluster unit: ``cluster_col``)."""
+    """Compute cluster-robust t intervals (cluster unit: ``cluster_col``)."""
     _require("n_boot", n_boot)
     _require("ci_level", ci_level)
 
@@ -383,7 +383,7 @@ def paired_treatment_diff(
     ci_level: float = 0.95,
     random_seed: int = 42,
 ) -> PairedDiffResult:
-    """Compute paired differences (A - B), Cohen's dz, cluster-bootstrap CI, and p-value."""
+    """Compute paired differences (A - B), Cohen's dz, cluster-robust t interval, and cluster-bootstrap p-value."""
     _require("n_boot", n_boot)
     _require("ci_level", ci_level)
     pair_list = list(pair_cols)

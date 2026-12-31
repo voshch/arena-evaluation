@@ -1,4 +1,4 @@
-"""Reported point estimates lie inside their own bootstrap intervals, including degenerate bootstraps whose replicates differ only by rounding."""
+"""Reported point estimates lie inside their own t intervals, including seeds whose means differ only by rounding."""
 
 import polars as pl
 

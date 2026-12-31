@@ -1,6 +1,6 @@
 id: spl_geodesic_interval
 type: interval
-title: Geodesic SPL by Local Planner and World (cluster bootstrap 95% CI)
+title: Geodesic SPL by Local Planner and World (95% t interval over seeds)
 layout_group: overview
 data:
   computation: cluster_bootstrap_ci

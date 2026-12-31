@@ -75,7 +75,7 @@ plots:
   layout_group: overview
 - id: e8_success_contact_interval
   uses: success_without_contact_interval
-  title: Visible minus Blind Difference in Success without Pedestrian Contact (cluster bootstrap 95% CI)
+  title: Visible minus Blind Difference in Success without Pedestrian Contact (95% t interval over seeds)
   layout_group: overview
 - id: social_radar
   title: Social Capability Tradeoff Radar

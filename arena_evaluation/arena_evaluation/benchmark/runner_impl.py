@@ -800,11 +800,13 @@ class _RunnerEnvMixin(_RunnerHost):
                 last_move = time.monotonic()
 
     async def _exit_if_transport_lost(self, runner_sim: float) -> None:
-        """Exit hung when a fresh participant hears the sim's clock past the runner's own, which still stands at `runner_sim` _TRANSPORT_GRACE_S later."""
+        """Exit hung when a fresh participant hears the sim's clock past the runner's own, which still stands at `runner_sim` for _TRANSPORT_GRACE_S."""
         probed = await asyncio.to_thread(_probe_clock, _CLOCK_PROBE_S)
         if probed is None or probed <= runner_sim:
             return
-        await asyncio.sleep(_TRANSPORT_GRACE_S)
+        deadline = time.monotonic() + _TRANSPORT_GRACE_S
+        while self.sim_time.to_seconds() == runner_sim and time.monotonic() < deadline:
+            await asyncio.sleep(0.1)
         if self.sim_time.to_seconds() == runner_sim:
             self._exit_hung(f"runner transport lost: its /clock stands at {runner_sim:.3f} s while a fresh participant hears {probed:.3f} s")
 

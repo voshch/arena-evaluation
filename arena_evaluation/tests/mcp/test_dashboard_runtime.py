@@ -9,11 +9,13 @@ import select
 import socket
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
 from collections.abc import Iterator
 
+import domain_coordinator
 import pytest
 
 pytest.importorskip("arena_mcp")
@@ -54,15 +56,10 @@ rclpy.shutdown()
 """
 
 
-def _ros_envs() -> Iterator[dict[str, str]]:
-    """Candidate ROS domains for the test, away from the session's own; a shared host may run anything on any of them."""
+def _ros_domains() -> Iterator[int]:
+    """Candidate ROS domains for a dashboard, away from the session's own on a host that may run anything on any of them."""
     offset = int(os.environ.get("ROS_DOMAIN_ID", "0")) * 7 + os.getpid()
-    for step in range(8):
-        yield {
-            **os.environ,
-            "ROS_DOMAIN_ID": str(180 + (offset + step * 5) % 52),
-            "ROS_AUTOMATIC_DISCOVERY_RANGE": "LOCALHOST",
-        }
+    return (180 + (offset + step * 5) % 52 for step in range(52))
 
 
 def _wait_for_line(proc: subprocess.Popen[str], expected: str, timeout: float = 20.0) -> None:
@@ -95,35 +92,55 @@ BLOCK_VIEW_TOOLS = "import sys; sys.modules['rerun_utils.mcp'] = None; from aren
 
 
 def _serve(tmp_path: pathlib.Path, launcher: list[str], extra_env: dict[str, str] | None = None) -> Iterator[tuple[str, dict[str, str]]]:
-    for env in _ros_envs():
-        env |= extra_env or {}
-        port = _free_port()
-        proc = subprocess.Popen(
-            [
-                sys.executable,
-                *launcher,
-                "serve",
-                "--runtime",
-                "--port",
-                str(port),
-                "--data-root",
-                str(tmp_path),
-            ],
-            stdout=subprocess.PIPE,
-            text=True,
-            env=env,
-        )
-        try:
-            _wait_for_line(proc, f"viz: http://127.0.0.1:{port}/runtime")
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/runtime", timeout=60) as response:
-                busy = json.loads(response.read())["running"]
-            if not busy:
-                yield f"http://127.0.0.1:{port}", env
-                return
-        finally:
-            proc.terminate()
-            assert proc.wait(30) is not None
+    domains = _ros_domains()
+    for _ in range(8):
+        with domain_coordinator.domain_id(selector=lambda: next(domains)) as domain:
+            env = {
+                **os.environ,
+                "ROS_DOMAIN_ID": str(domain),
+                "ROS_AUTOMATIC_DISCOVERY_RANGE": "LOCALHOST",
+                **(extra_env or {}),
+            }
+            port = _free_port()
+            proc = subprocess.Popen(
+                [
+                    sys.executable,
+                    *launcher,
+                    "serve",
+                    "--runtime",
+                    "--port",
+                    str(port),
+                    "--data-root",
+                    str(tmp_path),
+                ],
+                stdout=subprocess.PIPE,
+                text=True,
+                env=env,
+            )
+            try:
+                _wait_for_line(proc, f"viz: http://127.0.0.1:{port}/runtime")
+                assert proc.stdout is not None
+                threading.Thread(target=proc.stdout.read, daemon=True).start()
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/runtime", timeout=60) as response:
+                    busy = json.loads(response.read())["running"]
+                if not busy:
+                    yield f"http://127.0.0.1:{port}", env
+                    return
+            finally:
+                proc.terminate()
+                assert proc.wait(30) is not None
     pytest.fail("every candidate ROS domain has a runtime on it")
+
+
+@pytest.fixture(scope="module")
+def shared_data_root(tmp_path_factory: pytest.TempPathFactory) -> pathlib.Path:
+    return tmp_path_factory.mktemp("dashboard_runs")
+
+
+@pytest.fixture(scope="module")
+def shared_dashboard(shared_data_root: pathlib.Path) -> Iterator[tuple[str, dict[str, str]]]:
+    """One dashboard with --runtime for every test that leaves its ROS domain untouched."""
+    yield from _serve(shared_data_root, ["-m", "arena_evaluation.benchmark.cli"])
 
 
 @pytest.fixture
@@ -178,9 +195,9 @@ def _call(url: str, body: object | None = None, header: bool = True) -> tuple[in
 
 
 def test_runtime_page_reports_no_runtime_and_refuses_controls(
-    dashboard: tuple[str, dict[str, str]],
+    shared_dashboard: tuple[str, dict[str, str]],
 ):
-    base, env = dashboard
+    base, env = shared_dashboard
 
     status, identity = _call(f"{base}/api/identity")
     snapshot_status, snapshot = _call(f"{base}/api/runtime")
@@ -203,9 +220,9 @@ def test_runtime_page_reports_no_runtime_and_refuses_controls(
     assert env_status == 404 and "is not a number" in env_error["error"]
 
 
-def test_options_seed_and_benchmark_starts_are_checked(dashboard: tuple[str, dict[str, str]], tmp_path: pathlib.Path):
-    base, _ = dashboard
-    (tmp_path / "taken").mkdir()
+def test_options_seed_and_benchmark_starts_are_checked(shared_dashboard: tuple[str, dict[str, str]], shared_data_root: pathlib.Path):
+    base, _ = shared_dashboard
+    (shared_data_root / "taken").mkdir(exist_ok=True)
     status, options = _call(f"{base}/api/runtime/options")
     seed = _call(f"{base}/api/runtime/envs/0/reset", {"seed": "abc"})
     no_suite = _call(f"{base}/api/runs", {"contest": "basic"})
@@ -301,9 +318,9 @@ def test_a_benchmark_runner_locks_the_controls(dashboard: tuple[str, dict[str, s
 
 
 def test_catalog_answers_every_kind_offline_from_the_asset_tree(
-    dashboard: tuple[str, dict[str, str]],
+    shared_dashboard: tuple[str, dict[str, str]],
 ):
-    base, _ = dashboard
+    base, _ = shared_dashboard
     _, options = _call(f"{base}/api/runtime/options")
 
     worlds_status, worlds = _call(f"{base}/api/runtime/catalog?kind=worlds")
@@ -324,9 +341,9 @@ def test_catalog_answers_every_kind_offline_from_the_asset_tree(
 
 
 def test_spawn_validates_modes_and_params_against_the_task_layer(
-    dashboard: tuple[str, dict[str, str]],
+    shared_dashboard: tuple[str, dict[str, str]],
 ):
-    base, _ = dashboard
+    base, _ = shared_dashboard
     _, options = _call(f"{base}/api/runtime/options")
     axis, spec = next(iter(options["task_modes"].items()))
 
@@ -348,9 +365,9 @@ def test_spawn_validates_modes_and_params_against_the_task_layer(
 
 
 def test_snapshot_reports_its_age_and_the_answer_time(
-    dashboard: tuple[str, dict[str, str]],
+    shared_dashboard: tuple[str, dict[str, str]],
 ):
-    base, _ = dashboard
+    base, _ = shared_dashboard
 
     first = _call(f"{base}/api/runtime")[1]
     taken = first["now"] - first["age_s"]
@@ -364,8 +381,8 @@ def test_snapshot_reports_its_age_and_the_answer_time(
     assert second["now"] - second["age_s"] > taken
 
 
-def test_stopping_an_unknown_run_is_404_and_a_forged_stop_is_403(dashboard: tuple[str, dict[str, str]], tmp_path: pathlib.Path):
-    base, _ = dashboard
+def test_stopping_an_unknown_run_is_404_and_a_forged_stop_is_403(shared_dashboard: tuple[str, dict[str, str]], shared_data_root: pathlib.Path):
+    base, _ = shared_dashboard
 
     unknown = _call(f"{base}/api/runs/nothing/stop", {})
     forged = _call(f"{base}/api/runs/nothing/stop", {}, header=False)
@@ -407,9 +424,9 @@ def test_a_failing_background_refresh_replaces_the_cached_snapshot_with_the_erro
 
 
 def test_actions_describe_each_tool_with_the_bounds_of_its_own_signature(
-    dashboard: tuple[str, dict[str, str]],
+    shared_dashboard: tuple[str, dict[str, str]],
 ):
-    base, _ = dashboard
+    base, _ = shared_dashboard
     _, options = _call(f"{base}/api/runtime/options")
     actions = options["actions"]
 
@@ -430,9 +447,9 @@ def test_actions_describe_each_tool_with_the_bounds_of_its_own_signature(
 
 
 def test_request_bodies_are_checked_against_the_tools_own_bounds(
-    dashboard: tuple[str, dict[str, str]],
+    shared_dashboard: tuple[str, dict[str, str]],
 ):
-    base, _ = dashboard
+    base, _ = shared_dashboard
 
     step = _call(f"{base}/api/runtime/step", {"seconds": 0})
     missing = _call(f"{base}/api/runtime/step", {})
@@ -448,9 +465,9 @@ def test_request_bodies_are_checked_against_the_tools_own_bounds(
 
 
 def test_options_name_the_spawn_fields_with_their_catalogs_and_the_layers_multi_axes(
-    dashboard: tuple[str, dict[str, str]],
+    shared_dashboard: tuple[str, dict[str, str]],
 ):
-    base, _ = dashboard
+    base, _ = shared_dashboard
     _, options = _call(f"{base}/api/runtime/options")
 
     fields = {field["name"]: field for field in options["spawn_fields"]}
@@ -463,9 +480,9 @@ def test_options_name_the_spawn_fields_with_their_catalogs_and_the_layers_multi_
 
 
 def test_spawn_params_are_checked_against_their_declared_type(
-    dashboard: tuple[str, dict[str, str]],
+    shared_dashboard: tuple[str, dict[str, str]],
 ):
-    base, _ = dashboard
+    base, _ = shared_dashboard
     _, options = _call(f"{base}/api/runtime/options")
     wrong = {
         "bool": "yes",
@@ -488,9 +505,9 @@ def test_spawn_params_are_checked_against_their_declared_type(
 
 
 def test_actions_carry_the_annotations_of_their_tools_registration(
-    dashboard: tuple[str, dict[str, str]],
+    shared_dashboard: tuple[str, dict[str, str]],
 ):
-    base, _ = dashboard
+    base, _ = shared_dashboard
     _, options = _call(f"{base}/api/runtime/options")
     actions = options["actions"]
 
@@ -524,10 +541,10 @@ def test_options_leave_out_the_view_actions_when_rerun_utils_has_no_tools(
 
 
 def test_view_actions_come_from_the_rerun_tools_registration(
-    dashboard: tuple[str, dict[str, str]],
+    shared_dashboard: tuple[str, dict[str, str]],
 ):
     pytest.importorskip("rerun_utils.mcp")
-    base, _ = dashboard
+    base, _ = shared_dashboard
 
     _, options = _call(f"{base}/api/runtime/options")
     actions = options["actions"]

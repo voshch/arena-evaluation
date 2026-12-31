@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import pathlib
 
+import numpy as np
 import pytest
 
 pytest.importorskip("polars")
@@ -123,8 +124,8 @@ def test_odometry_and_odom_ground_truth_follow_the_odom_offset_in_effect(tmp_pat
 
     mcap_reader.align_to_environment(topics, PEDESTRIAN_FRAMES)
 
-    assert _positions(topics, "robot_odom", "odom_x", "odom_y") == pytest.approx([(-9.0, -18.0), (16.0, -18.0)])
-    assert _positions(topics, "robot_tracks", "x", "y") == pytest.approx([(-9.0, -18.0), (16.0, -18.0)])
+    assert np.array(_positions(topics, "robot_odom", "odom_x", "odom_y")) == pytest.approx(np.array([(-9.0, -18.0), (16.0, -18.0)]))
+    assert np.array(_positions(topics, "robot_tracks", "x", "y")) == pytest.approx(np.array([(-9.0, -18.0), (16.0, -18.0)]))
 
 
 def test_ground_truth_hung_from_the_map_frame_ignores_the_odom_offset(tmp_path: pathlib.Path) -> None:
@@ -134,8 +135,8 @@ def test_ground_truth_hung_from_the_map_frame_ignores_the_odom_offset(tmp_path: 
 
     mcap_reader.align_to_environment(topics, PEDESTRIAN_FRAMES)
 
-    assert _positions(topics, "robot_odom", "odom_x", "odom_y") == pytest.approx([(-9.0, -18.0), (16.0, -18.0)])
-    assert _positions(topics, "robot_tracks", "x", "y") == pytest.approx([(-9.0, -18.0), (-9.0, -18.0)])
+    assert np.array(_positions(topics, "robot_odom", "odom_x", "odom_y")) == pytest.approx(np.array([(-9.0, -18.0), (16.0, -18.0)]))
+    assert np.array(_positions(topics, "robot_tracks", "x", "y")) == pytest.approx(np.array([(-9.0, -18.0), (-9.0, -18.0)]))
 
 
 def test_ground_truth_hung_from_both_odom_and_map_is_refused_under_an_odom_offset(tmp_path: pathlib.Path) -> None:

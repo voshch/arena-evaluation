@@ -79,6 +79,7 @@ def test_legacy_manifest_migrates_lints_renders_and_assembles(tmp_path: pathlib.
     report_path = pathlib.Path(written["written"]["report"])
     assert report_path.is_file()
 
+    monkeypatch.setattr("arena_evaluation.presentation.lint.package_config_roots", lambda: [])
     lint = schema.evaluation_lint_declarations(run_id=run_dir.name, deep=True)
     social = [row for row in lint["plots"] if row["name"].startswith("report 'social' plot")]
     assert social

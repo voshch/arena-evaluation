@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import collections.abc
 import pathlib
 import signal
 import subprocess
@@ -153,6 +154,17 @@ def test_cmd_status_no_run_id_resolves_latest(tmp_path: pathlib.Path, capsys):
 _WATCH_SCRIPT = "import argparse, sys\nfrom arena_evaluation.benchmark import cli\nargs = argparse.Namespace(data_root=sys.argv[1], run_id=None, watch=True)\nsys.exit(cli._cmd_status(args))\n"
 
 
+_STATE_TOPIC = "/arena/benchmark/state"
+PATIENCE_S = 60.0
+
+
+def _until(condition: collections.abc.Callable[[], bool]) -> None:
+    deadline = time.monotonic() + PATIENCE_S
+    while not condition():
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+
+
 def _watch(tmp_path: pathlib.Path, *, publish: bool) -> subprocess.CompletedProcess[str]:
     import rclpy
     from arena_evaluation_msgs.msg import BenchmarkState
@@ -162,7 +174,7 @@ def _watch(tmp_path: pathlib.Path, *, publish: bool) -> subprocess.CompletedProc
     try:
         if publish:
             qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE)
-            publisher = node.create_publisher(BenchmarkState, "/arena/benchmark/state", qos)
+            publisher = node.create_publisher(BenchmarkState, _STATE_TOPIC, qos)
             publisher.publish(
                 BenchmarkState(
                     run_id="r1",
@@ -178,11 +190,18 @@ def _watch(tmp_path: pathlib.Path, *, publish: bool) -> subprocess.CompletedProc
                     active_keys=["p/s1"],
                 )
             )
-        proc = subprocess.Popen([sys.executable, "-c", _WATCH_SCRIPT, str(tmp_path)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        time.sleep(8.0 if publish else 4.0)
-        proc.send_signal(signal.SIGINT)
-        out, err = proc.communicate(timeout=60)
-        return subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
+        out_path, err_path = tmp_path / "watch.out", tmp_path / "watch.err"
+        with out_path.open("w") as out, err_path.open("w") as err:
+            proc = subprocess.Popen([sys.executable, "-u", "-c", _WATCH_SCRIPT, str(tmp_path)], stdout=out, stderr=err)
+            try:
+                _until(lambda: proc.poll() is not None or ("p/s1" in out_path.read_text() if publish else node.count_subscribers(_STATE_TOPIC) > 0))
+                proc.send_signal(signal.SIGINT)
+                proc.wait(timeout=PATIENCE_S)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+        return subprocess.CompletedProcess(proc.args, proc.returncode, out_path.read_text(), err_path.read_text())
     finally:
         node.destroy_node()
 

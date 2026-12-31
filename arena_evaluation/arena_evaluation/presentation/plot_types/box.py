@@ -111,7 +111,7 @@ class BoxRenderer(BasePlotRenderer):
         else:
             sns.boxplot(data=pdf, y=y_col, ax=ax, showfliers=show_outliers, color=palette_color(palette, 0))
 
-        if axis_col and pdf[axis_col].nunique() > 6:
+        if axis_col and pd.Series(pdf[axis_col]).nunique() > 6:
             ax.tick_params(axis="x", rotation=30)
         y_label = self._label(y_col)
         finish_axes(
