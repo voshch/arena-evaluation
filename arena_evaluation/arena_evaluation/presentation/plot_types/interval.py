@@ -187,7 +187,7 @@ class IntervalRenderer(BasePlotRenderer):
         ax.set_xticks(np.arange(len(positions_by_label)))
         ax.set_xticklabels(list(positions_by_label), rotation=20, ha="right")
         if data.groups is not None and len(groups) > 1 and data.color_col:
-            ax.legend(title=data.color_col.replace("_", " ").title())
+            ax.legend(title=data.color_col.replace("_", " ").title(), loc="upper left", bbox_to_anchor=(1.02, 1.0), borderaxespad=0.0)
         finish_axes(
             ax,
             title=self.spec.title,
