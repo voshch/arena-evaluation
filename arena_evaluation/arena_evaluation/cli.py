@@ -13,6 +13,7 @@ from arena_evaluation.analytics.catalog import BenchmarkCatalog
 from arena_evaluation.analytics.queries import QueryCatalog, QueryDeclaration
 from arena_evaluation.analytics.sql_engine import PolarsSQLEngine, validate_readonly_sql
 from arena_evaluation.presentation.exports import export_frame
+from arena_evaluation.storage.data_root import shown_path
 from arena_evaluation.storage.star_schema import has_fact_tables, has_star_schema
 
 _PATH_ARG_SUBDIRS: dict[str, tuple[str, ...]] = {
@@ -462,7 +463,7 @@ Examples:
                         force_process=args.force_process,
                     )
                     if out:
-                        print(f"Star Schema tables written to: {out}")
+                        print(f"Star Schema tables written to: {shown_path(out)}")
                     else:
                         print(f"Processing failed for {run_dir} - see errors above.")
                         failed.append(run_dir)
@@ -477,14 +478,14 @@ Examples:
                     pipeline.extract_benchmark(benchmark_dir.name)
                 else:
                     print(f"Processing benchmark: {benchmark_dir.name}")
-                    if (
-                        pipeline.process_benchmark(
-                            benchmark_dir.name,
-                            force_extract=force_extract,
-                            force_process=args.force_process,
-                        )
-                        is None
-                    ):
+                    out = pipeline.process_benchmark(
+                        benchmark_dir.name,
+                        force_extract=force_extract,
+                        force_process=args.force_process,
+                    )
+                    if out:
+                        print(f"Star Schema tables written to: {shown_path(out)}")
+                    else:
                         print(f"Processing failed for {benchmark_dir} - no Star Schema tables written.")
                         failed.append(benchmark_dir)
 
@@ -498,7 +499,7 @@ Examples:
 
         manifest_obj = resolve_manifest(args.report_manifest, benchmark_dir=target_dirs[0])
 
-        print(f"Building report/plots from {len(target_dirs)} sources into: {output_dir}")
+        print(f"Building report/plots from {len(target_dirs)} sources into: {shown_path(output_dir)}")
         _ctx = profiler.phase("report") if profiler else contextlib.nullcontext()
         with _ctx:
             requested_exports = tuple(args.export or ())
@@ -519,22 +520,22 @@ Examples:
                 except (RuntimeError, ValueError) as exc:
                     print(f"Error: {exc}", file=sys.stderr)
                     return 1
-                print(f"Exported {len(exported_tables.tables)} table(s) to {exported_tables.output_dir}")
+                print(f"Exported {len(exported_tables.tables)} table(s) to {shown_path(exported_tables.output_dir)}")
                 if table_failures:
                     return 1
             else:
                 builder.build()
                 if "latex" in requested_exports:
                     latex = builder.export_latex(builder.output_dir / "report.tex")
-                    print(f"Exported {len(latex.tables)} table(s) and {len(latex.figures)} figure(s) to {latex.path}")
+                    print(f"Exported {len(latex.tables)} table(s) and {len(latex.figures)} figure(s) to {shown_path(latex.path)}")
                 if table_formats:
                     try:
                         exported_tables = builder.export_tables(formats=table_formats)
                     except (RuntimeError, ValueError) as exc:
                         print(f"No table files exported: {exc}", file=sys.stderr)
                     else:
-                        print(f"Exported {len(exported_tables.tables)} table(s) to {exported_tables.output_dir}")
-        print("Report generation complete.")
+                        print(f"Exported {len(exported_tables.tables)} table(s) to {shown_path(exported_tables.output_dir)}")
+                print(f"Report written to: {shown_path(builder.report_path)}")
 
     if profiler is not None:
         profiler.write_summary()
@@ -636,7 +637,7 @@ def _run_query_command(args: argparse.Namespace) -> int:
         for fmt in formats:
             target = out_dir / f"{stem}{extensions[fmt]}"
             exported = export_frame(result_df, target, fmt, caption=caption)
-            print(f"Exported {exported.row_count} row(s) to {exported.path}")
+            print(f"Exported {exported.row_count} row(s) to {shown_path(exported.path)}")
     except ValueError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1

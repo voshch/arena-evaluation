@@ -24,6 +24,7 @@ import polars as pl
 
 from arena_evaluation.experiments.source import episode_summary
 from arena_evaluation.experiments.stats import DEFAULT_BOOT, summarize_family
+from arena_evaluation.storage.data_root import shown_path
 
 BASELINE = "baseline"
 MEASURES = ("path_length", "search_stops", "search_listened_s")
@@ -136,7 +137,7 @@ def main(argv: list[str] | None = None) -> int:
         p.error(str(error))
     with pl.Config(tbl_rows=200, tbl_cols=20, tbl_width_chars=160, fmt_str_lengths=40):
         print(table.select("contestant", "pairs", "found", pl.col("ttf_s", "diff_s", "ci_low", "ci_high").round(1), pl.col("p_holm").round(3), pl.col("stops", "listened_s").round(1)))
-    print(f"\n{result}\nwritten to {args.out or args.benchmark_dir[0] / 'usar'}")
+    print(f"\n{result}\nwritten to {shown_path(args.out or args.benchmark_dir[0] / 'usar')}")
     return 0
 
 

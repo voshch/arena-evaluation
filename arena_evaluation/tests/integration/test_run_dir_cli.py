@@ -70,5 +70,7 @@ def test_run_run_dir_processes_and_reports(tmp_path: pathlib.Path, migrated_benc
     result = _cli("run", "--run-dir", str(episode), "--output-dir", str(out))
     assert result.returncode == 0, result.stdout + result.stderr
     assert FactEpisodes.scan(episode).collect().height == 1
-    assert "Report generation complete." in result.stdout
+    report = pathlib.Path(result.stdout.splitlines()[-1].removeprefix("Report written to: "))
+    assert report.is_relative_to(out)
+    assert report.is_file()
     assert any(out.iterdir())

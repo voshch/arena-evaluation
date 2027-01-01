@@ -185,7 +185,7 @@ arena evaluation report --benchmark-dir <run_id> --report-manifest standard
 arena evaluation report --benchmark-dir A B --output-dir ./merged_report
 ```
 
-Writes `reports/report.html` and `reports/plots/*.png`, plus GIF side artefacts with
+Writes `reports/<name>/report.html` and `reports/<name>/plots/*.png`, plus GIF side artefacts with
 `--generate-gifs`. `--export svg|pdf|latex|csv|parquet` also exports the approved plots and tables, one
 file per table under `reports/<name>/exports/tables/`, and `--tables-only` exports only the tables, without the HTML or
 the figures, and exits 1 when one of them failed. There is no

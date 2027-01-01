@@ -14,6 +14,7 @@ from arena_evaluation.presentation.plot_types.acoustic_field import (
     CellRenderRequest,
 )
 from arena_evaluation.presentation.viz_manifest import PlotSpec
+from arena_evaluation.storage.data_root import shown_path
 from arena_evaluation.storage.exceptions import MetricInputError
 
 _ACOUSTIC_SPEC_ID = "acoustic_field"
@@ -342,7 +343,7 @@ def _acoustic_animate(df: pl.DataFrame, args: argparse.Namespace) -> None:
         sys.exit(1)
 
     if result_path:
-        print(f"Animation saved to: {result_path}")
+        print(f"Animation saved to: {shown_path(result_path)}")
     else:
         print("Animation generation failed.")
         sys.exit(1)
@@ -512,7 +513,7 @@ def _acoustic_snapshot(df: pl.DataFrame, args: argparse.Namespace) -> None:
     )
 
     if ok:
-        print(f"Snapshot saved to: {out_path}")
+        print(f"Snapshot saved to: {shown_path(out_path)}")
     else:
         print("Snapshot generation failed.")
         sys.exit(1)

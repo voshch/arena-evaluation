@@ -197,7 +197,7 @@ evaluation migrate episodes/episode_433 --report migration_report.yaml
 evaluation process --run-dir episodes/episode_433 --force-process
 # Star Schema tables written to: episodes/episode_433/metrics
 evaluation report  --run-dir episodes/episode_433 --output-dir out/
-# Report generation complete -> out/reports/standard/report.html (4.9 MB)
+# Report written to: <out>/reports/standard/report.html
 ```
 
 `migration_report.yaml`: `generation: legacy_2026_09`, re-extraction fallback, backfill of
@@ -215,7 +215,7 @@ evaluation migrate test-eval3-agent-mcp --report migration_report.yaml
 evaluation process --benchmark-dir test-eval3-agent-mcp --force-process --workers 2
 # Episode status: 5 evaluated
 evaluation report  --benchmark-dir test-eval3-agent-mcp --report-manifest standard
-# Report generation complete
+# Report written to: <data>/benchmarks/test-eval3-agent-mcp/reports/standard/report.html
 ```
 
 Both migrated corpora therefore reach `process` -> `report` on the merged tree; the earlier failures

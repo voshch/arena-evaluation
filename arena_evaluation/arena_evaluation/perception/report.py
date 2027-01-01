@@ -10,6 +10,7 @@ import yaml
 from arena_evaluation.perception.episodes import perceived_topics, read_episode
 from arena_evaluation.perception.metrics import Frame, detection_metrics, tracking_metrics
 from arena_evaluation.perception.video import write_video
+from arena_evaluation.storage.data_root import shown_path
 
 
 def read_meta(episode_dir: pathlib.Path) -> dict:
@@ -68,7 +69,7 @@ def run(benchmark_dir: pathlib.Path, output_dir: pathlib.Path | None = None, vid
         lines.append(markdown(by_contestant))
     (output_dir / "perception.json").write_text(json.dumps(results, indent=2))
     (output_dir / "perception.md").write_text("\n".join(lines))
-    print(f"perception report: {output_dir / 'perception.md'}")
+    print(f"perception report: {shown_path(output_dir / 'perception.md')}")
     return results
 
 

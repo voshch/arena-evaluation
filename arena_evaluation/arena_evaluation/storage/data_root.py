@@ -7,6 +7,7 @@ import pathlib
 from collections.abc import Callable, Mapping
 
 import yaml
+from arena_bringup.overview import host_path
 
 _log = logging.getLogger(__name__)
 
@@ -69,3 +70,8 @@ def latest_benchmark(
     if not candidates:
         return None
     return max(candidates)[2]
+
+
+def shown_path(path: str | pathlib.Path) -> str:
+    """The absolute path of a written file as it is valid outside the container."""
+    return host_path(pathlib.Path(path).absolute())
